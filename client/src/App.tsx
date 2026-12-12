@@ -1,13 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { SessionInfo } from '../../shared/contracts';
 import { ApiError, apiRequest } from './api';
 import { Login } from './pages/Login';
+import { PublicViewer } from './pages/PublicViewer';
+import { Administration } from './pages/Administration';
+import { DocumentsView } from './pages/Workspace';
 
 type SessionState = { status: 'loading' } | { status: 'anonymous' } | { status: 'signedIn'; session: SessionInfo } | { status: 'error'; message: string };
 
-// Foundation shell (Phase 1). The full workspace UI is delivered in Phase 5.
 export function App() {
+  // Anonymous share links never restore or use a session.
+  if (window.location.pathname === '/share') return <PublicViewer />;
+  return <Workspace />;
+}
+
+function Workspace() {
   const [state, setState] = useState<SessionState>({ status: 'loading' });
+  const [view, setView] = useState<'documents' | 'trash' | 'admin'>('documents');
+  // Any 401 drops back to login; role changes are re-read from /auth/me.
+  const onUnauthorized = useCallback(() => setState({ status: 'anonymous' }), []);
+  const refreshSession = useCallback(() => {
+    void restore();
+    setView('documents');
+  }, []);
 
   async function restore(signal?: AbortSignal) {
     setState({ status: 'loading' });
@@ -50,12 +65,23 @@ export function App() {
     <main className="shell">
       <header className="topbar">
         <strong>Secure Document Workspace</strong>
+        <nav aria-label="Main">
+          <button aria-current={view === 'documents' ? 'page' : undefined} onClick={() => setView('documents')}>Documents</button>
+          <button aria-current={view === 'trash' ? 'page' : undefined} onClick={() => setView('trash')}>Trash</button>
+          {state.session.capabilities.administer && (
+            <button aria-current={view === 'admin' ? 'page' : undefined} onClick={() => setView('admin')}>Administration</button>
+          )}
+        </nav>
         <span>
           {user.displayName} · {user.role}
         </span>
         <button onClick={() => void signOut()}>Sign out</button>
       </header>
-      <p className="status">Workspace interface is delivered in a later phase.</p>
+      {view === 'admin' ? (
+        <Administration onUnauthorized={onUnauthorized} onSelfChanged={refreshSession} />
+      ) : (
+        <DocumentsView key={view} session={state.session} scope={view} onUnauthorized={onUnauthorized} />
+      )}
     </main>
   );
 }

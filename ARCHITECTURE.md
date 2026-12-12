@@ -77,7 +77,7 @@ added that is not in the inventory, if the public set changes, or if any protect
 anonymously with anything but 401. Viewers fail `canDocument` for every mutation regardless of
 grants; ownership grants visibility only.
 
-## 4. Temporary links — planned (Phase 4)
+## 4. Temporary links — implemented, API-tested and verified in Chrome
 
 Design: owner/admin picks 1, 15, 60 or 1,440 minutes; 32 random bytes base64url; only the
 digest is stored with `versionId`, `generation`, `expiresAt`, `revokedAt`; the URL
@@ -86,26 +86,28 @@ content endpoints re-check digest, generation, revocation, `now < expiresAt`, ac
 bound version on every call. The viewer polls every 3 s, aborts requests, revokes Blob URLs and
 shows "link expired". Accepted risk: delivered bytes can be saved or captured.
 
-## 5. Life of a deleted document — planned (Phase 3)
+## 5. Life of a deleted document — implemented and tested (Phase 3)
 
 Soft delete: one conditional write sets `trashed`, deletion actor/time, `purgeAt = +7×24 h`,
 increments `revision`, `lifecycleGeneration` and `linkGeneration`, and marks unpublished
 reservations `cancelRequested` (writer IDs preserved). Versions and grants are untouched, so
 restore is exact; links never revive because their generation is stale. Shared recipients see
 only ID, filename, deleter and time. Purge claims `trashed → purging`, waits for writers and
-cleanup, removes files idempotently and deletes metadata only when nothing remains. Implemented
-now: `cancelUnpublished` and durable per-reservation cleanup used by those operations.
+cleanup, removes files idempotently and deletes metadata only when nothing remains (202 while
+pending). A 60 s single-flight worker purges expired trash and resumes interrupted purges. Restore
+and purge both require the observed revision, so exactly one wins (tested).
 
-## 6. Role and group changes for signed-in users — implemented (read path)
+## 6. Role and group changes for signed-in users — implemented and tested
 
 Nothing about authority is cached: every request re-hashes the cookie and reloads the session,
 the user's role and group memberships. A role change or membership removal written to MongoDB
 is felt on the very next request (tested by editing the records directly). Uploads also reload
 identity **immediately before publication**, so a demotion, grant loss or logout during an
-upload blocks it (tested: 403, 404, 401). Admin role/group APIs, serialized role changes and the
-last-admin invariant arrive in Phase 3.
+upload blocks it (tested: 403, 404, 401). Admin APIs (implemented): role changes run through an in-process queue that reloads the acting
+admin inside the operation, rejects self-demotion and keeps at least one admin; group membership
+changes are plain updates that the next request's identity reload picks up.
 
-## 7. Partial failures — implemented for uploads; purge/recovery planned
+## 7. Partial failures — implemented and tested (uploads, purge, recovery)
 
 Reservation state machine per upload: `reserved → writing(writerId) → ready → published`, or
 `→ cancelRequested → cleanupPending(claimant) → removed`. Every transition is one conditional
@@ -120,8 +122,9 @@ if published, the existing result is returned; otherwise cancellation must win c
 before unlink. Database unreachable → 503 with request ID, reservation and bytes preserved.
 Slots are released exactly once in a `finally` after every awaited step settles. Tested:
 overlap, cancellation before/during write, write failure, disconnect, lost ack, timeout.
-Planned (Phase 3): exclusive OS-backed process ownership and startup reconciliation of
-interrupted reservations, cleanup and purge.
+Implemented (Phase 3): exclusive OS-backed ownership (a named pipe / abstract socket the kernel
+holds for the process lifetime) acquired before recovery, workers and listening; startup recovery
+cancels abandoned reservations, clears dead writer/claimant IDs, cleans their bytes and resumes purges.
 
 ## 8. Running on AWS
 

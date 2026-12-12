@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { BSON, type Filter, type UpdateFilter } from 'mongodb';
 import type {
   DocumentDetail,
+  DocumentListItem,
   DocumentSummary,
   DocumentType,
   UploadResult,
@@ -79,6 +80,7 @@ export interface UploadInput {
 }
 
 export interface ListQuery {
+  scope?: 'documents' | 'trash' | undefined;
   q?: string | undefined;
   type?: DocumentType | undefined;
   page: number;
@@ -293,13 +295,17 @@ export function createDocumentService(deps: DocumentServiceDeps) {
 
   type SummarySource = Pick<
     DocumentRecord,
-    '_id' | 'ownerId' | 'filename' | 'type' | 'latestSize' | 'latestVersionNumber' | 'createdAt' | 'updatedAt' | 'state' | 'userGrants' | 'groupGrants' | 'purgeAt'
+    '_id' | 'ownerId' | 'filename' | 'type' | 'latestSize' | 'latestVersionNumber' | 'createdAt' | 'updatedAt' | 'state' | 'userGrants' | 'groupGrants' | 'purgeAt' | 'deletedAt' | 'deletedByName'
   > & { latestVersion: VersionRecord | undefined };
 
   function toSummary(identity: Identity, source: SummarySource, owner: UserReference | undefined): DocumentSummary {
+    const trashed = source.state === 'trashed';
     return {
       id: source._id,
-      state: 'active',
+      state: trashed ? 'trashed' : 'active',
+      deletedAt: trashed && source.deletedAt ? source.deletedAt.toISOString() : null,
+      deletedBy: trashed ? { displayName: source.deletedByName ?? 'Unknown user' } : null,
+      purgeAt: trashed && source.purgeAt ? source.purgeAt.toISOString() : null,
       filename: source.filename,
       type: source.type,
       size: source.latestSize,
@@ -322,8 +328,19 @@ export function createDocumentService(deps: DocumentServiceDeps) {
   // ---------------------------------------------------------------- reads
 
   /** Authorized listing: one predicate drives the page and the count (plan §7.4). */
-  async function list(identity: Identity, query: ListQuery): Promise<{ items: DocumentSummary[]; total: number }> {
-    const match: Filter<DocumentRecord> = { ...visibilityFilter(identity, ['active']) };
+  async function list(identity: Identity, query: ListQuery): Promise<{ items: DocumentListItem[]; total: number }> {
+    const now = clock.now();
+    let match: Filter<DocumentRecord>;
+    if (query.scope === 'trash') {
+      // Owner/admin trash: unexpired trashed records the caller owns (admins: all).
+      match = { ...visibilityFilter(identity, ['trashed']), purgeAt: { $gt: now } };
+      if (identity.user.role !== 'admin') match.ownerId = identity.user.id;
+    } else if (query.type) {
+      // Tombstones are excluded from type-filtered results to prevent type inference.
+      match = { ...visibilityFilter(identity, ['active']) };
+    } else {
+      match = { ...visibilityFilter(identity, ['active', 'trashed']), $and: [{ $or: [{ state: 'active' }, { purgeAt: { $gt: now } }] }] };
+    }
     const search = query.q ? normalizeForSearch(query.q.trim()) : '';
     if (search) match.filenameNormalized = { $regex: escapeRegex(search) };
     if (query.type) match.type = query.type;
@@ -349,6 +366,8 @@ export function createDocumentService(deps: DocumentServiceDeps) {
                   userGrants: 1,
                   groupGrants: 1,
                   purgeAt: 1,
+                  deletedAt: 1,
+                  deletedByName: 1,
                   latestVersion: { $arrayElemAt: ['$versions', -1] },
                 },
               },
@@ -361,24 +380,38 @@ export function createDocumentService(deps: DocumentServiceDeps) {
     const items = result?.items ?? [];
     const owners = await userReferences(items.map((item) => item.ownerId));
     return {
-      items: items.map((item) => toSummary(identity, item, owners.get(item.ownerId))),
+      items: items.map((item): DocumentListItem => {
+        if (item.state === 'trashed' && query.scope !== 'trash') {
+          return {
+            id: item._id,
+            state: 'deleted',
+            filename: item.filename,
+            deletedAt: (item.deletedAt ?? now).toISOString(),
+            deletedBy: { displayName: item.deletedByName ?? 'Unknown user' },
+          };
+        }
+        return toSummary(identity, item, owners.get(item.ownerId));
+      }),
       total: result?.total[0]?.count ?? 0,
     };
   }
 
+  // Trashed content is readable only by owners and admins; canDocument enforces it.
+  const READABLE: DocumentState[] = ['active', 'trashed'];
+
   async function get(identity: Identity, documentId: string): Promise<DocumentDetail> {
-    const document = await loadAuthorizedDocument(database, identity, documentId, 'view', clock.now());
+    const document = await loadAuthorizedDocument(database, identity, documentId, 'view', clock.now(), READABLE);
     return toDetail(identity, document);
   }
 
   async function versions(identity: Identity, documentId: string): Promise<VersionSummary[]> {
-    const document = await loadAuthorizedDocument(database, identity, documentId, 'readVersions', clock.now());
+    const document = await loadAuthorizedDocument(database, identity, documentId, 'readVersions', clock.now(), READABLE);
     return [...document.versions].sort((a, b) => b.number - a.number).map(toVersionSummary);
   }
 
   /** Only published versions of an authorized parent are downloadable (plan §9.3 step 5). */
   async function openVersion(identity: Identity, documentId: string, versionId: string) {
-    const document = await loadAuthorizedDocument(database, identity, documentId, 'download', clock.now());
+    const document = await loadAuthorizedDocument(database, identity, documentId, 'download', clock.now(), READABLE);
     const version = isUuid(versionId) ? document.versions.find((candidate) => candidate.id === versionId) : undefined;
     if (!version) throw versionNotFound();
     try {
@@ -741,7 +774,174 @@ export function createDocumentService(deps: DocumentServiceDeps) {
     return { document: await toDetail(identity, document), version: toVersionSummary(version) };
   }
 
-  return { list, get, versions, openVersion, upload, cancelUnpublished, cancelAndCleanup };
+  // ---------------------------------------------------------------- trash lifecycle (plan §10)
+
+  const TRASH_MS = 7 * 24 * 60 * 60 * 1000;
+  const LIVE_FILTER = [{ 'live.state': { $in: [...LIVE_RESERVATION_STATES] } }];
+  const stateChanged = () => conflict('DOCUMENT_STATE_CHANGED', 'The document changed. Please refresh and retry.');
+
+  /** Cleans every cancelled reservation whose writer has settled. True when none remain. */
+  async function cleanupCancelled(documentId: string): Promise<boolean> {
+    const document = await documents.findOne({ _id: documentId });
+    for (const entry of document?.pendingUploads ?? []) {
+      if (entry.state === 'cancelRequested' && entry.writerId === null) {
+        await cancelAndCleanup(documentId, entry.id, entry.storageKey);
+      }
+    }
+    const after = await documents.findOne({ _id: documentId });
+    return !after || after.pendingUploads.length === 0;
+  }
+
+  /**
+   * Soft delete: one conditional active-state write (revision-guarded) that records the
+   * actor, sets purgeAt, increments revision, lifecycle and link generations and cancels
+   * unpublished reservations while preserving live writer IDs (plan §10.2).
+   */
+  async function softDelete(identity: Identity, documentId: string): Promise<void> {
+    for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; attempt += 1) {
+      const now = clock.now();
+      const document = await loadAuthorizedDocument(database, identity, documentId, 'softDelete', now);
+      const result = await documents.updateOne(
+        { _id: document._id, state: 'active', revision: document.revision },
+        {
+          $set: {
+            state: 'trashed',
+            deletedAt: now,
+            deletedById: identity.user.id,
+            deletedByName: identity.user.displayName,
+            purgeAt: new Date(now.getTime() + TRASH_MS),
+            'pendingUploads.$[live].state': 'cancelRequested',
+          },
+          $inc: { revision: 1, lifecycleGeneration: 1, linkGeneration: 1 },
+        },
+        { arrayFilters: LIVE_FILTER },
+      );
+      if (result.modifiedCount === 1) {
+        await cleanupCancelled(document._id);
+        return;
+      }
+      await sleep(1 + Math.random() * 4);
+    }
+    throw stateChanged();
+  }
+
+  /** Exact restore before purgeAt; never resets generations or revives links (plan §10.4). */
+  async function restore(identity: Identity, documentId: string): Promise<DocumentDetail> {
+    for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; attempt += 1) {
+      const now = clock.now();
+      const document = await loadAuthorizedDocument(database, identity, documentId, 'restore', now, ['trashed']);
+      const result = await documents.updateOne(
+        { _id: document._id, state: 'trashed', revision: document.revision, purgeAt: { $gt: now } },
+        { $set: { state: 'active', deletedAt: null, deletedById: null, deletedByName: null, purgeAt: null }, $inc: { revision: 1 } },
+      );
+      if (result.modifiedCount === 1) return get(identity, document._id);
+      await sleep(1 + Math.random() * 4);
+    }
+    throw stateChanged();
+  }
+
+  /**
+   * Finishes a claimed purge: waits for writers and cleanup, removes published files
+   * idempotently, then deletes metadata conditionally. 'pending' keeps work for retry.
+   */
+  async function finishPurge(documentId: string): Promise<'removed' | 'pending'> {
+    await cleanupCancelled(documentId);
+    const document = await documents.findOne({ _id: documentId, state: 'purging' });
+    if (!document) return 'removed';
+    if (document.pendingUploads.length > 0) return 'pending';
+    for (const version of document.versions) {
+      try {
+        await store.remove(version.storageKey);
+      } catch (error) {
+        logger.error({ event: 'purge_unlink_failed', documentId, versionId: version.id, errorName: (error as Error).name });
+        return 'pending';
+      }
+    }
+    const removed = await documents.deleteOne({ _id: documentId, state: 'purging', revision: document.revision, 'pendingUploads.0': { $exists: false } });
+    if (removed.deletedCount === 1) return 'removed';
+    return (await documents.findOne({ _id: documentId })) ? 'pending' : 'removed';
+  }
+
+  /** Authorized permanent delete: conditional trashed -> purging claim against restore. */
+  async function permanentDelete(identity: Identity, documentId: string): Promise<'removed' | 'pending'> {
+    for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; attempt += 1) {
+      const now = clock.now();
+      const document = await loadAuthorizedDocument(database, identity, documentId, 'purge', now, ['trashed']);
+      const result = await documents.updateOne(
+        { _id: document._id, state: 'trashed', revision: document.revision, purgeAt: { $gt: now } },
+        { $set: { state: 'purging', 'pendingUploads.$[live].state': 'cancelRequested' }, $inc: { revision: 1 } },
+        { arrayFilters: LIVE_FILTER },
+      );
+      if (result.modifiedCount === 1) return finishPurge(document._id);
+      await sleep(1 + Math.random() * 4);
+    }
+    throw stateChanged();
+  }
+
+  let purgeRun: Promise<void> | null = null;
+
+  /** Single-flight purge cycle: claims expired trash and resumes interrupted purges. */
+  function runPurgeCycle(): Promise<void> {
+    purgeRun ??= (async () => {
+      const now = clock.now();
+      const expired = await documents.find({ state: 'trashed', purgeAt: { $lte: now } }, { projection: { _id: 1 } }).limit(100).toArray();
+      for (const { _id } of expired) {
+        await documents.updateOne(
+          { _id, state: 'trashed', purgeAt: { $lte: now } },
+          { $set: { state: 'purging', 'pendingUploads.$[live].state': 'cancelRequested' }, $inc: { revision: 1 } },
+          { arrayFilters: LIVE_FILTER },
+        );
+      }
+      const purging = await documents.find({ state: 'purging' }, { projection: { _id: 1 } }).limit(100).toArray();
+      for (const { _id } of purging) {
+        try {
+          await finishPurge(_id);
+        } catch (error) {
+          logger.error({ event: 'purge_failed', documentId: _id, errorName: (error as Error).name });
+        }
+      }
+    })().finally(() => {
+      purgeRun = null;
+    });
+    return purgeRun;
+  }
+
+  /**
+   * Startup recovery. Callers must hold exclusive process ownership first (plan §9.4):
+   * only then can predecessor writers and cleanup claimants be treated as stopped.
+   */
+  async function recover(): Promise<{ documents: number }> {
+    const affected = await documents.find({ 'pendingUploads.0': { $exists: true } }, { projection: { _id: 1 } }).toArray();
+    for (const { _id } of affected) {
+      for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; attempt += 1) {
+        const document = await documents.findOne({ _id });
+        if (!document || document.pendingUploads.length === 0) break;
+        const result = await documents.updateOne(
+          { _id, revision: document.revision },
+          { $set: { 'pendingUploads.$[].state': 'cancelRequested', 'pendingUploads.$[].writerId': null }, $inc: { revision: 1 } },
+        );
+        if (result.modifiedCount === 1) break;
+      }
+      await cleanupCancelled(_id);
+    }
+    await runPurgeCycle();
+    return { documents: affected.length };
+  }
+
+  return {
+    list,
+    get,
+    versions,
+    openVersion,
+    upload,
+    cancelUnpublished,
+    cancelAndCleanup,
+    softDelete,
+    restore,
+    permanentDelete,
+    runPurgeCycle,
+    recover,
+  };
 }
 
 export type DocumentService = ReturnType<typeof createDocumentService>;

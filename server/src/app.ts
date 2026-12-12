@@ -9,7 +9,11 @@ import { systemClock, silentLogger, type AppConfig, type Clock, type Logger } fr
 import { pingDatabase, type Database } from './db.js';
 import { AppError, databaseUnavailable, isDatabaseUnavailable } from './errors.js';
 import { createProtectedAuthRouter, createPublicAuthRouter } from './routes/auth.js';
+import { createAdministrationRouter } from './routes/administration.js';
 import { createDocumentRouter } from './routes/documents.js';
+import { createSharingRouter } from './routes/sharing.js';
+import { createLinkRouter, createPublicLinkRouter } from './routes/links.js';
+import type { ProcessOwnership } from './lifecycle.js';
 import {
   assignRequestId,
   createRateLimiter,
@@ -29,12 +33,15 @@ export interface AppOptions {
   logger?: Logger;
   loginRateLimit?: RateLimitSettings;
   uploadRateLimit?: RateLimitSettings;
+  publicRateLimit?: RateLimitSettings;
   /** Concurrent buffered uploads per process (plan §9.2). */
   uploadSlots?: number;
   hooks?: UploadHooks;
   /** Resolved compiled client directory to serve, if any. */
   clientDist?: string;
   instanceId?: string;
+  /** Exclusive process ownership; readiness fails unless it is held (plan §9.4). */
+  ownership?: ProcessOwnership;
 }
 
 export interface CreatedApp {
@@ -137,8 +144,9 @@ export function createApp(options: AppOptions): CreatedApp {
       () => true,
       () => false,
     );
-    const ready = databaseOk && storageOk;
-    res.status(ready ? 200 : 503).json({ data: { status: ready ? 'ready' : 'unavailable', databaseOk, storageOk } });
+    const ownershipHeld = options.ownership ? options.ownership.held : null;
+    const ready = databaseOk && storageOk && ownershipHeld !== false;
+    res.status(ready ? 200 : 503).json({ data: { status: ready ? 'ready' : 'unavailable', databaseOk, storageOk, ownershipHeld } });
   });
   const loginLimiter = createRateLimiter(
     options.loginRateLimit ?? { windowMs: 15 * 60 * 1000, limit: 20 },
@@ -146,6 +154,14 @@ export function createApp(options: AppOptions): CreatedApp {
     'Too many login attempts. Please wait and try again.',
   );
   api.use(createPublicAuthRouter({ database, clock, cookieSecure: config.cookieSecure, loginLimiter }));
+  const linkDeps = { database, clock, logger, store: options.store, appOrigin: config.appOrigin };
+  // Anonymous link endpoints: token-only authority; generous limit keeps 3 s viewer polling working.
+  const publicLimiter = createRateLimiter(
+    options.publicRateLimit ?? { windowMs: 60 * 1000, limit: 120 },
+    'TOO_MANY_REQUESTS',
+    'Too many requests. Please wait and try again.',
+  );
+  api.use(createPublicLinkRouter({ ...linkDeps, limiter: publicLimiter }));
 
   const slots = new UploadSlots(options.uploadSlots ?? 4);
   const documents = createDocumentService({
@@ -168,6 +184,9 @@ export function createApp(options: AppOptions): CreatedApp {
   protectedRouter.use(requireSession(database, clock));
   protectedRouter.use(createProtectedAuthRouter());
   protectedRouter.use(createDocumentRouter({ service: documents, uploadLimiter }));
+  protectedRouter.use(createSharingRouter({ database, clock }));
+  protectedRouter.use(createAdministrationRouter({ database, clock }));
+  protectedRouter.use(createLinkRouter(linkDeps));
   api.use(protectedRouter);
 
   app.use('/api/v1', api);

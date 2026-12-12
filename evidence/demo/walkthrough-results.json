@@ -1,0 +1,151 @@
+{
+  "browser": "Chrome/158.0.8127.108",
+  "results": [
+    {
+      "step": "Login page renders; wrong password shows the generic error",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:17:49.240Z"
+    },
+    {
+      "step": "Bob signs in and sees the empty state",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:17:50.230Z"
+    },
+    {
+      "step": "Bob uploads PDF, TXT, CSV and a private TXT",
+      "outcome": "PASS",
+      "detail": "4 documents",
+      "at": "2026-12-12T09:17:52.494Z"
+    },
+    {
+      "step": "Unsupported file type is rejected with a clear message",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:17:53.173Z"
+    },
+    {
+      "step": "Search and type filter narrow the list",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:17:54.491Z"
+    },
+    {
+      "step": "Bob shares team-notes.txt and budget.csv with David (view); edit is disabled for an editor",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:17:56.139Z"
+    },
+    {
+      "step": "Bob creates a 1-minute link (PDF) and a 15-minute link (TXT)",
+      "outcome": "PASS",
+      "detail": "links built from APP_ORIGIN",
+      "at": "2026-12-12T09:17:57.752Z"
+    },
+    {
+      "step": "Anonymous viewer renders the PDF in a blob: frame with no CSP errors",
+      "outcome": "PASS",
+      "detail": "no CSP errors; workspace controls absent: true",
+      "at": "2026-12-12T09:18:01.361Z"
+    },
+    {
+      "step": "Anonymous text viewer shows escaped text; early revocation ends an open viewer",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:18:05.081Z"
+    },
+    {
+      "step": "Charlie is separated from Bob's private documents (list and guessed ID)",
+      "outcome": "PASS",
+      "detail": "guessed ID → 404",
+      "at": "2026-12-12T09:18:06.223Z"
+    },
+    {
+      "step": "Alice creates a group, adds members and grants Charlie edit on team-notes.txt",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:18:08.519Z"
+    },
+    {
+      "step": "Role change applies to Charlie's open session on the next action",
+      "outcome": "PASS",
+      "detail": "denied with: You do not have permission to perform this action.",
+      "at": "2026-12-12T09:18:10.159Z"
+    },
+    {
+      "step": "Charlie (editor again, shared edit) uploads version 2 of team-notes.txt",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:18:11.176Z"
+    },
+    {
+      "step": "David is read-only: no upload/delete/share controls and server denies mutations",
+      "outcome": "PASS",
+      "detail": "create → 403, delete → 403",
+      "at": "2026-12-12T09:18:12.588Z"
+    },
+    {
+      "step": "Bob moves budget.csv to trash; David sees only the deletion notice",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:18:13.816Z"
+    },
+    {
+      "step": "Bob sees budget.csv in Trash, can open it and restores it exactly",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:18:15.944Z"
+    },
+    {
+      "step": "Refresh keeps the session and data",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:18:16.253Z"
+    },
+    {
+      "step": "Keyboard: Tab moves focus, Enter opens the details panel with focus, Escape closes it",
+      "outcome": "PASS",
+      "detail": "search → type filter; Enter opened panel; Escape closed it",
+      "at": "2026-12-12T09:18:16.271Z"
+    },
+    {
+      "step": "Mobile width (390 px) switches the table to cards",
+      "outcome": "PASS",
+      "detail": "",
+      "at": "2026-12-12T09:18:16.971Z"
+    },
+    {
+      "step": "Open PDF viewer loses access at expiry: expired message, frame removed, Blob URL revoked",
+      "outcome": "PASS",
+      "detail": "frame removed, blob revoked; reopening shows expired",
+      "at": "2026-12-12T09:19:01.437Z"
+    }
+  ],
+  "consoleErrors": {
+    "bob": [
+      "network: Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "network: Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "network: Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "network: Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "network: Failed to load resource: the server responded with a status of 415 (Unsupported Media Type)"
+    ],
+    "alice": [
+      "network: Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+    ],
+    "charlie": [
+      "network: Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "network: Failed to load resource: the server responded with a status of 404 (Not Found)",
+      "network: Failed to load resource: the server responded with a status of 403 (Forbidden)"
+    ],
+    "david": [
+      "network: Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "network: Failed to load resource: the server responded with a status of 403 (Forbidden)",
+      "network: Failed to load resource: the server responded with a status of 403 (Forbidden)"
+    ],
+    "anonymous": [],
+    "anonymous-text": [
+      "network: Failed to load resource: the server responded with a status of 410 (Gone)"
+    ]
+  }
+}

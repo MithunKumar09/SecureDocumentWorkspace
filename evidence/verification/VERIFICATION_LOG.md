@@ -70,3 +70,89 @@ logout, forged/missing cookies, logout revocation of the exact cookie, seven-day
 injected clock, live role reads, deleted-user rejection, idempotent non-overwriting seed, login
 throttling (429), health endpoints, no-store/nosniff/request-ID error envelope, and unknown API
 routes hidden behind authentication.
+
+## Phase 3 — sharing, administration, trash, recovery (gate recorded 2026-12-12T14:31:21+05:30)
+
+Time constraint: at ~14:17 +05:30 the user stated about 30 minutes remained (D ≈ 14:47 +05:30, user-stated, approximate). Scope was cut to a minimal Phase 3 slice; **Phase 4 (temporary links) was NOT started.**
+
+| Check | Command / procedure | Observed | Status |
+|---|---|---|---|
+| Typecheck | `npm.cmd run typecheck` | exit 0 | PASS |
+| Lifecycle suite (first run) | `npx.cmd vitest run tests/lifecycle.test.ts tests/authorization.test.ts` | **6 failed**, 55 passed: the seven-day test advanced the injected clock 7 days, which also expired every test session (401 instead of 404). Test defect; fixed by re-logging in after the clock jump | FAIL → fixed (test defect) |
+| Lifecycle suite (rerun) | `npx.cmd vitest run tests/lifecycle.test.ts` | **17 passed** | PASS |
+| Full suite | `npm.cmd test` | 7 files, **265 passed**, 0 skipped | PASS |
+| Standalone authorization command | `npm.cmd run test:auth` (auth + policy + authorization + lifecycle) | 4 files, **211 passed** | PASS |
+| Build | `npm.cmd run build` | exit 0 | PASS |
+| Compiled server ownership smoke | start `node dist/server/server/src/server.js`, GET `/health/ready`, then start a second instance on PORT 3002 | first: `ready`, `ownershipHeld:true`, `startup_recovery_completed`; second: exited with `startup_failed` "Another process already owns this storage and database (EADDRINUSE)"; both stopped | PASS |
+
+`tests/lifecycle.test.ts` (17): direct view grant + revoke (404 after), editor edit-grant escalation 403, admin edit grant enables shared-editor append, viewer direct edit 400, shared editor/viewer cannot manage grants, hidden/unknown IDs 404 on grant routes, share-target directory restricted; group edit + direct view = max, membership removal immediate, independent direct grant survives, viewer in edit group read-only; non-admins denied admin routes, duplicate group names 409; role down/up on existing session; self-demotion 409, simultaneous reciprocal demotions leave exactly one admin (200 + 403); tombstone exact minimal keys, excluded from type filters, no shared metadata/bytes, owner/admin trash content and trash scope; exact restore (versions, grants equal, generations +1); seven-day boundary (−1 ms visible, at deadline 404, restore denied) and automatic purge removes metadata and file; restore vs permanent delete single winner; partial purge (unlink failure → 202, hidden, resumes); pre-delete upload refused after delete+restore (409) and fresh upload works; purge waits for a registered writer (202, writer ID preserved) then completes with no late file; second OS ownership refused, reacquired after release; recovery of abandoned writer and cleanup claimant removes bytes; readiness 503 once ownership released.
+
+Not run / not covered: Phase 4 entirely; browser walkthrough; recovery of an interrupted purge after a real process crash (covered only by the in-process resume test); route-level queued-admin test uses simultaneous reciprocal requests rather than an explicit pre-entry barrier.
+
+## Phase 4 — temporary links (gate recorded 2026-12-12T14:36:34+05:30)
+
+User asked mid-turn to continue Phase 4 in the same chat once Phase 3 passed.
+
+| Check | Command / procedure | Observed | Status |
+|---|---|---|---|
+| Typecheck | `npm.cmd run typecheck` | exit 0 | PASS |
+| Links + inventory (first run) | `npx.cmd vitest run tests/links.test.ts tests/authorization.test.ts` | 2 files, **52 passed** (public allowlist now 6 routes; 3 link routes inventoried, 401 anonymously) | PASS |
+| Full suite | `npm.cmd test` | 8 files, **273 passed**, 0 skipped | PASS |
+| Standalone authorization command | `npm.cmd run test:auth` (now includes `tests/links.test.ts`) | 5 files, **219 passed** | PASS |
+| Build + leak scan | `npm.cmd run build`; `Select-String dist\client\assets\*.js` for `MONGODB`, `AliceDemo`, `passwordHash`, `tokenHash`, `var/private` | exit 0; 0 matches | PASS |
+| Browser PDF rendering under CSP, already-open expiry teardown | Chromium walkthrough | not performed | NOT RUN |
+
+`tests/links.test.ts` (8): 1-minute link URL from `APP_ORIGIN` with fragment token, anonymous resolve (type, size, expiresAt, serverTime) and byte-exact content with no-store/nosniff; invalid duration 400, visible viewer 403, hidden editor 404, admin 1440 min; unknown/malformed tokens 404; content at deadline −1 ms 200 and at deadline 410 `LINK_EXPIRED`; active list, early revocation 410 `LINK_REVOKED`, second link on the same document still valid (same-element), double revoke 404; delete → 410 and restore never revives (fresh link works); bound version after a new upload; forged `Host`/`X-Forwarded-*` ignored for URL, forged `Origin` 403; token absent from DB, list response and captured logs, resolve exposes no owner/version/grant/link/storage fields, anonymous caller gets 401 on workspace routes.
+
+Client: `client/src/pages/PublicViewer.tsx` (fragment token, `credentials: 'omit'`, 3 s polling, focus/visibility/pageshow revalidation, request-generation guard, abort, timer cleanup, Blob URL revocation, expired/revoked/invalid/unavailable states). Type-checked and built only; not exercised in a browser.
+
+## Phase 5 — workspace UI (recorded 2026-12-12T14:39:59+05:30) — PARTIAL
+
+User asked mid-turn to continue Phase 5 in the same chat once Phase 4 passed.
+
+| Check | Command / procedure | Observed | Status |
+|---|---|---|---|
+| Typecheck | `npm.cmd run typecheck` | exit 0 | PASS |
+| Build | `npm.cmd run build` | exit 0 (JS 246.85 kB, CSS 3.56 kB) | PASS |
+| Compiled serving smoke | `APP_ORIGIN=http://127.0.0.1:3001 node dist/server/server/src/server.js`; GET `/`, `/share`, `/documents`, hashed asset; alice login; `/admin/users` | all 200, `#root` present, CSP contains `frame-src blob:`; login 200; admin users 200 | PASS |
+| Server tests | no server code changed after the Phase 4 run (273 passed) | not rerun | NOT RUN (unchanged) |
+| Browser walkthrough (§17.4: personas, refresh, mobile width, keyboard, PDF render, link expiry in an open viewer) | — | not performed before the deadline | NOT RUN |
+
+Phase 5 gate ("all mandatory flows usable in a browser") is therefore **not verified**. UI delivered: login; documents list with debounced search, type filter, numbered pagination, skeleton/empty/filtered-empty/error+retry states, tombstone rows; upload with client size pre-check; details panel (metadata, version history with downloads, new version, move to trash, restore, permanent delete with confirmation, focus + Escape); sharing (users/groups, edit disabled when not allowed); temporary links (duration, copy-once URL, active list, end now); trash view; administration (roles, groups, membership); responsive table-to-cards CSS; public viewer.
+
+## Phase 6 — integrated verification (2026-12-12T14:40:44 → 14:41:19 +05:30) — PARTIAL
+
+| Check | Command / procedure | Observed | Status |
+|---|---|---|---|
+| Integrated gate (run once) | `npm.cmd run verify` (typecheck + build + full suite) | exit 0; build OK; 8 files, **273 passed**, 0 skipped | PASS |
+| §17.4 browser walkthrough (Alice/Bob/Charlie/David/anonymous, refresh, mobile, keyboard, PDF under CSP, open-viewer expiry, Blob teardown) | — | not performed before the user-stated deadline (~14:47 +05:30) | NOT RUN |
+| Demo evidence capture | — | none captured | NOT RUN |
+
+## Phase 6 — browser walkthrough (2026-12-12 14:45–14:49 +05:30)
+
+Tooling: installed Chrome 158.0.8127.108, headless, throwaway profile, one isolated browser context per persona, driven over the DevTools protocol by `evidence/verification/browser-walkthrough.mjs` (Node 22 built-in WebSocket, no new dependencies). Server: compiled build, `APP_ORIGIN=http://127.0.0.1:3001`.
+
+| Run | Database | Observed | Status |
+|---|---|---|---|
+| 1 | app DB `secure_document_workspace` | 19 PASS, **1 FAIL**: "Bob sees budget.csv in Trash … restores it" — after restore the script clicked the Documents list before it reloaded (`no button.link with text budget.csv`); the Trash screenshot shows the row was present. Also found my blob-revocation check was **invalid**: `fetch(blob:)` was blocked by the app's own CSP (`connect-src 'self'`), so "revoked" proved nothing. | FAIL (test defects) |
+| 2 | fresh demo DB `secure_document_workspace_demo` (seeded, `UPLOAD_ROOT=./var/demo-private`) after fixing the script: wait for the row before clicking; record `URL.revokeObjectURL` calls via test-only instrumentation | **20/20 PASS**, exit 0 | PASS |
+
+Run 2 steps (screenshots `evidence/demo/01…22`, results `evidence/demo/walkthrough-results.json`): login + generic error; Bob empty state, uploads PDF/TXT/CSV/private TXT, `.exe` rejected with the clear message, search and type filter; sharing with edit disabled for an editor; 1-min and 15-min links from APP_ORIGIN; anonymous PDF rendered by Chrome's PDF viewer in a `blob:` frame with **no CSP errors**; text viewer and early revocation ending an open viewer (≤ 3 s poll); Charlie separated (list + guessed ID 404); Alice oversight, group creation/membership, admin edit grant; Charlie's open session denied on the next action after demotion, then version 2 upload after re-promotion; David read-only (no controls; API create/delete 403); trash tombstone for David (not clickable); Bob's Trash, trashed content, exact restore incl. sharing; refresh keeps the session; keyboard (Tab order, Enter opens focused dialog, Escape closes); 390 px mobile cards; open PDF viewer at expiry shows "Link expired", frame removed, Blob URL revoked, reopening shows expired.
+
+Console: only the browser's own logs of intentional 401/403/404/410/415 responses; no JavaScript exceptions; no CSP violations in run 2. Server log (188 lines) contains no `share#`, token, password or cookie strings.
+
+Run 1 left demo data in the app DB (4 documents, group "Reviewers", grants; Charlie's role restored to editor). Nothing was reset or deleted. Run 1 screenshots were overwritten by run 2; run 1's outcomes are recorded above.
+
+Not covered: expiry occurring *during* content retrieval, a screen recording, other browsers.
+
+**Phase 6 gate: PASS** — `npm run verify` (14:40, exit 0, 273 tests) plus the 20-step browser walkthrough; no application code changed after the verify run.
+
+## Phase 7 — submission review (2026-12-12 ~14:50 +05:30)
+
+| Check | Procedure | Observed | Status |
+|---|---|---|---|
+| Ignored local data | `git check-ignore .env var dist node_modules` | all four ignored | PASS |
+| Env template | hash `.env` vs `.env.example` | identical (no secrets) | PASS |
+| Secret patterns | `Select-String` over 56 tracked/untracked non-PNG files for personal email domains, `mongodb+srv`, private-key headers, API-key patterns, share URLs with tokens | 0 hits | PASS |
+| Screenshots | visual review | demo users and data only. `08-bob-link-created.png` shows a 1-minute demo link token that expired at ~14:48:50; `10`/`11` show no URL | PASS (accepted) |
+| AI history export | transcripts located (2 session JSONL files, ~3.2 MB each, under the local Claude Code project directory) | **not exported**: raw transcripts contain the user's email in session context and need user review/redaction; earlier planning conversations are outside this directory | NOT DONE (user action) |

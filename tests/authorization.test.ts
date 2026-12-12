@@ -108,11 +108,27 @@ describe('route inventory: no business route can skip authentication', () => {
     'GET /documents/:id/versions',
     'POST /documents/:id/versions',
     'GET /documents/:id/versions/:vid/download',
+    'DELETE /documents/:id',
+    'POST /documents/:id/restore',
+    'DELETE /documents/:id/permanent',
+    'GET /share-targets',
+    'GET /documents/:id/grants',
+    'PUT /documents/:id/grants/:kind/:targetId',
+    'DELETE /documents/:id/grants/:kind/:targetId',
+    'GET /admin/users',
+    'PATCH /admin/users/:id/role',
+    'GET /admin/groups',
+    'POST /admin/groups',
+    'PUT /admin/groups/:id/members/:userId',
+    'DELETE /admin/groups/:id/members/:userId',
+    'GET /documents/:id/links',
+    'POST /documents/:id/links',
+    'DELETE /documents/:id/links/:linkId',
   ];
 
   it('public routes are exactly the explicit allowlist', () => {
     const publicRoutes = collect(ctx.created.routers.api, [], ctx.created.routers.protected).sort();
-    expect(publicRoutes).toEqual(['GET /health/live', 'GET /health/ready', 'POST /auth/login', 'POST /auth/logout'].sort());
+    expect(publicRoutes).toEqual(['GET /health/live', 'GET /health/ready', 'POST /auth/login', 'POST /auth/logout', 'POST /public/resolve', 'POST /public/content'].sort());
   });
 
   it('every protected route is inventoried and rejects anonymous requests with 401', async () => {
@@ -120,7 +136,7 @@ describe('route inventory: no business route can skip authentication', () => {
     for (const route of PROTECTED) {
       const [method, template] = route.split(' ') as [string, string];
       const url = `/api/v1${template.replace(':id', ids.bobPrivate.id).replace(':vid', ids.bobPrivate.v1)}`;
-      const test = method === 'GET' ? request(ctx.app).get(url) : csrf(request(ctx.app).post(url)).set('Content-Type', 'application/octet-stream').set('X-File-Name', 'a.txt').send(Buffer.from('x'));
+      const test = method === 'GET' ? request(ctx.app).get(url) : method !== 'POST' ? csrf(request(ctx.app)[method.toLowerCase() as 'put' | 'patch' | 'delete'](url)).send({}) : csrf(request(ctx.app).post(url)).set('Content-Type', 'application/octet-stream').set('X-File-Name', 'a.txt').send(Buffer.from('x'));
       const response = await test;
       expect(response.status, route).toBe(401);
     }
@@ -173,7 +189,7 @@ describe('visibility in lists, counts and search', () => {
 describe('direct requests: every role against every document', () => {
   for (const user of USERS) {
     for (const key of DOCS) {
-      it(`${user} → ${key}: metadata, history, current and earlier downloads`, async () => {
+      it(`${user} â†’ ${key}: metadata, history, current and earlier downloads`, async () => {
         const visible = VISIBLE[user].includes(key);
         const base = `/api/v1/documents/${ids[key].id}`;
         const meta = await agents[user].get(base);

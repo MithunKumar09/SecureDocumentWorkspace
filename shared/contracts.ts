@@ -62,9 +62,55 @@ export interface VersionSummary {
   createdAt: string;
 }
 
+/** Minimal shared deletion notice (plan §7.4): no type, size, versions, grants or links. */
+export interface TombstoneSummary {
+  id: string;
+  state: 'deleted';
+  filename: string;
+  deletedAt: string;
+  deletedBy: { displayName: string };
+}
+
+export type DocumentListItem = DocumentSummary | TombstoneSummary;
+
+export interface GrantSummary {
+  kind: 'user' | 'group';
+  targetId: string;
+  name: string;
+  level: 'view' | 'edit';
+  grantedAt: string;
+}
+
+export const LINK_DURATIONS_MINUTES = [1, 15, 60, 1440] as const;
+
+export interface LinkSummary {
+  id: string;
+  versionId: string;
+  versionNumber: number;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface PublicLinkInfo {
+  filename: string;
+  type: DocumentType;
+  size: number;
+  expiresAt: string;
+  serverTime: string;
+}
+
+export interface GroupSummary {
+  id: string;
+  name: string;
+  members: UserReference[];
+}
+
 export interface DocumentSummary {
   id: string;
-  state: 'active';
+  state: 'active' | 'trashed';
+  deletedAt: string | null;
+  deletedBy: { displayName: string } | null;
+  purgeAt: string | null;
   filename: string;
   type: DocumentType;
   size: number;

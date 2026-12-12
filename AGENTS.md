@@ -1,6 +1,6 @@
 # Secure Document Workspace — agent instructions
 
-**PHASES 0–2 COMPLETE AND VERIFIED · PHASE 3 AWAITING APPROVAL** · Frozen plan v1.1 · Evidence: `evidence/verification/VERIFICATION_LOG.md`
+**PHASES 0–6 COMPLETE AND VERIFIED · PHASE 7 DOCS DONE, AI HISTORY EXPORT PENDING USER REVIEW** · Frozen plan v1.1 · Evidence: `evidence/verification/VERIFICATION_LOG.md`
 
 Runtime notes: use Node 22.19.0 via process-local `PATH` prefix `%APPDATA%\nvm\v22.19.0` from PowerShell (a Git Bash prefix breaks on the drive colon). npm 10.9.3 crashes installing vitest 4.1.12; if reinstalling dev dependencies use `node %APPDATA%\nvm\v20.19.4\node_modules\npm\bin\npm-cli.js` (npm 11.15.0) under Node 22. Examiner deadline D has not been supplied.
 

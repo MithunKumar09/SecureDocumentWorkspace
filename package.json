@@ -15,7 +15,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
     "build": "vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server/server/src/server.js",
-    "test:auth": "vitest run tests/auth.test.ts tests/policy.test.ts tests/authorization.test.ts",
+    "test:auth": "vitest run tests/auth.test.ts tests/policy.test.ts tests/authorization.test.ts tests/lifecycle.test.ts tests/links.test.ts",
     "test": "vitest run",
     "verify": "npm run typecheck && npm run build && npm test"
   },

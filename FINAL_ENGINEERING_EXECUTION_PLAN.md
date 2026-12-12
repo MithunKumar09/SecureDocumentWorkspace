@@ -3,7 +3,7 @@
 **Project** — Secure Document Workspace  
 **Assessment** — Datastride Analytics Full Stack Technical Assessment  
 **Version** — 1.1 · Frozen  
-**Status** — PHASES 0–2 COMPLETE AND VERIFIED · PHASE 3 AWAITING APPROVAL  
+**Status** — PHASES 0–6 COMPLETE AND VERIFIED · PHASE 7 DOCS DONE (AI history export pending)  
 **Implementation** — Phases 0–2 implemented (2026-12-12)  
 **Application verification** — Phase 0–2 gates PASS; see `evidence/verification/VERIFICATION_LOG.md`
 
@@ -941,7 +941,7 @@ Plan approval authorizes these two documents only. Await separate implementation
 
 ## 22. Current status and approval boundary
 
-**PHASES 0–2 COMPLETE AND VERIFIED · PHASE 3 AWAITING APPROVAL**
+**PHASES 0–6 COMPLETE AND VERIFIED · PHASE 7 DOCS DONE (AI history export pending)** — details in `evidence/verification/VERIFICATION_LOG.md`
 
 Status update 2026-12-12 (design unchanged; deviations recorded in `DECISIONS.md`):
 

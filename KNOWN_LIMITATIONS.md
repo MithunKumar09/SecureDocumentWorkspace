@@ -1,23 +1,29 @@
 # Known limitations
 
-Status at the Phase 2 gate (2026-12-12). Implemented = code exists; verified = automated or
+Status at 2026-12-12 ~14:50 +05:30 (Phases 0–6 verified; Phase 7 documentation done). Implemented = code exists; verified = automated or
 manual evidence recorded in `evidence/verification/VERIFICATION_LOG.md`.
 
-## Not yet implemented (later phases, mandatory)
+## Not done or not verified
 
-- Sharing API (grants), groups and role-change administration, last-admin invariant, serialized role changes — Phase 3.
-- Soft delete, trash notices, restore, permanent delete, seven-day automatic purge — Phase 3.
-- Exclusive OS-backed process ownership and startup recovery of interrupted reservations/cleanup — Phase 3. Until then, a crash or a 503 with the database unreachable can leave a reservation (and possibly bytes) that only manual inspection or Phase 3 recovery resolves.
-- Temporary anonymous links and the public viewer — Phase 4.
-- Full workspace UI — Phase 5 (current client is a login/session shell only).
-- README demo evidence, browser walkthrough, Docker bonus — Phases 6–7.
+- **Complete AI history export**: not produced. The local session transcripts exist but contain the author's email in session context and need the author's review and redaction. Earlier planning conversations are not in this project's transcript directory.
+- **Demo**: screenshots only (`evidence/demo`), no screen recording.
+- **Not exercised in a browser**: expiry occurring *during* content retrieval; browsers other than Chrome 158.
+- Destructive confirmations use the native `window.confirm` dialog, not a custom accessible modal.
+- Docker bonus, audit log, CSV service and S3 storage were not attempted.
+- Walkthrough run 1 left demo documents, a group and grants in the local app database (nothing was reset).
+- README.md was stored as UTF-16 in the previous commit; it is now UTF-8.
 
 ## Accepted limitations of the implemented parts
 
-- Single API process assumed (upload slots, rate limits, future role serialization are process-local).
+- Single API process assumed: upload slots, rate limits, role-change serialization and the purge worker are process-local; exclusive ownership refuses a second process on the same store + database.
+- Role changes use an in-process queue; there is no database-level last-admin guard across processes.
+- A group or user deleted directly in the database leaves dangling grant entries (shown as "Unknown"); there is no delete API for users or groups.
+- Recovery after a real crash was verified with injected abandoned reservations and an in-process purge resume, not by killing a process mid-write.
+- Unexplained files in the storage root (not referenced by any record) are not reported or quarantined yet.
 - Embedded metadata grows with versions/grants; reservations are refused above 12 MiB per record.
-- Filename search is a substring regex (no index prefix); query plans not yet captured.
+- Filename search is a substring regex (no index prefix); query plans not captured.
 - Format screening only: no malware scanning, no deep PDF or CSV validation.
-- `fsync` is applied to files, not directories (Windows cannot fsync directories); power loss right after publication could in theory lose a directory entry.
+- `fsync` is applied to files, not directories (Windows cannot fsync directories).
 - Downloaded bytes can be copied once delivered.
-- Examiner deadline D was not supplied; time-boxing could not be computed against it.
+- Expired and revoked link records stay embedded in the document (no pruning yet); bounded only by the 12 MiB reservation guard.
+- Examiner deadline D was not supplied formally; the user stated ~30 minutes remaining at ~14:17 +05:30.
