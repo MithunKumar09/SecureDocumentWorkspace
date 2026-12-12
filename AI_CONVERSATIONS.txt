@@ -2,7 +2,7 @@ Implementation, debugging and verification
 
 https://chatgpt.com/share/6b1d13a2-b5a8-83ee-a4fb-7948492efd86
 
-# Codex conversation
+# conversatio
 
 ## User
 
