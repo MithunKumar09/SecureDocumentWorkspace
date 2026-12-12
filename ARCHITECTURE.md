@@ -122,8 +122,8 @@ if published, the existing result is returned; otherwise cancellation must win c
 before unlink. Database unreachable → 503 with request ID, reservation and bytes preserved.
 Slots are released exactly once in a `finally` after every awaited step settles. Tested:
 overlap, cancellation before/during write, write failure, disconnect, lost ack, timeout.
-Implemented (Phase 3): exclusive OS-backed ownership (a named pipe / abstract socket the kernel
-holds for the process lifetime) acquired before recovery, workers and listening; startup recovery
+Implemented (Phase 3): exclusive OS-backed ownership (named pipes / abstract sockets the kernel
+holds for the process lifetime: one lock for the database and one for the storage root) acquired before recovery, workers and listening; startup recovery
 cancels abandoned reservations, clears dead writer/claimant IDs, cleans their bytes and resumes purges.
 
 ## 8. Running on AWS

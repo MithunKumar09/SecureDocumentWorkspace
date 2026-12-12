@@ -6,7 +6,7 @@ Express 5 + TypeScript API, MongoDB (official driver), private local file storag
 **Status:** Phases 0–3 complete and verified (authentication, central authorization, documents,
 versions, concurrent uploads, sharing, groups, role changes, trash/restore/purge, exclusive
 process ownership and startup recovery), temporary view-only links with a public viewer, and the
-responsive workspace UI. `npm run verify` passes (273 tests) and a 20-step Chrome walkthrough
+responsive workspace UI. `npm run verify` passes (274 tests) and a 20-step Chrome walkthrough
 passes. Still open: AI history export (needs the author's review) and the optional Docker bonus —
 see `KNOWN_LIMITATIONS.md`.
 
@@ -46,8 +46,8 @@ Compiled build: `npm.cmd run build` then `npm.cmd start` (Express serves `dist/c
 |---|---|
 | `npm run typecheck` | Client/shared/tests and server (NodeNext) type checks |
 | `npm run build` | Vite client build + server compile |
-| `npm run test:auth` | Single-command authorization proof: auth + policy matrix + route matrix (219 tests at Phase 4) |
-| `npm test` | All automated tests against real MongoDB (273 tests at Phase 4) |
+| `npm run test:auth` | Single-command authorization proof: auth + policy matrix + route matrix (220 tests) |
+| `npm test` | All automated tests against real MongoDB (274 tests) |
 | `npm run verify` | typecheck + build + full test suite |
 
 Tests need MongoDB at `MONGODB_TEST_URI` (default `secure_document_workspace_test`); they drop
