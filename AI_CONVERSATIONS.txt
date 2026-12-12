@@ -1,3 +1,1637 @@
 Implementation, debugging and verification
 
 https://chatgpt.com/share/6b1d13a2-b5a8-83ee-a4fb-7948492efd86
+
+ ▐▛███▛█   Claude Code v2.1.337
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   D:\implemented projects\assessment\SecureDocumentWorkspace
+
+
+> /clear                                                                        
+
+> Implementation authorized for Phase 3 and Phase 4, executed continuously:     
+  proceed to                                                                    
+  Phase 4 automatically only after the Phase 3 validation gate passes.          
+                                                                                
+  Context: Phases 0–2 are complete and verified (see AGENTS.md status,          
+  evidence/verification/VERIFICATION_LOG.md, DECISIONS.md,                      
+  KNOWN_LIMITATIONS.md). Do                                                     
+  not repeat completed setup, installs or earlier gates. Read                   
+  AGENTS.mdassessment and FINAL_ENGINEERING_EXECUTION_PLAN.md v1.1 in full      
+  first, then inspectthe current tree and git status. Use Node 22.19.0 from     
+  PowerShell via the process-local PATH prefix. Only the sdw-mongodb container  
+  belongs to this project.                                                      
+                      Phase 3 (plan §§6.4, 9.4, 10, 12.3, 12.5, 17.2–17.3):-    
+  Sharing API: direct and group grants (view/edit), revocation,                 
+  share-targdirectory, editor view-only rule, admin-only edit, no direct edit   
+  for viewers.- Administration: role changes serialized in-process with         
+  reauthorization acting admin inside the operation, self-demotion rejected,    
+  last-admin invariant;group creation and membership add/remove with immediate  
+  effect.                                                                       
+  - Trash lifecycle: soft delete (one conditional write, generations            
+  incremented, reservations cancelled with writers preserved), shared tombstone 
+  notices with minimal projection and no type inference, owner/admin trash      
+  listing and content, exact restore before purgeAt, permanent delete via       
+  trashed→purging with writer settlement and idempotent file removal, seven-day 
+  automatic purge worker (60 s, single-flight, stops on shutdown).              
+  - Exclusive OS-backed process ownership acquired before                       
+  recovery/workers/listening and held through shutdown; startup reconciliation  
+  of reservations, abandoned writers/cleanup claimants and interrupted purges;  
+  readiness reports ownership.                                                  
+  - Tests: grants, groups, roles (existing sessions, reciprocal demotion,       
+  queued former admin denied), tombstones, exact restore, expiry boundary,      
+  restore-vs-purge single winner, upload vs deletion/restore generation races,  
+  purge waiting on a registered writer, partial purge resume, second process    
+  refused before recovery.                                                      
+                                                                                
+  Phase 4 (plan §11, §12.4): link creation (1/15/60/1440 min, digest only,      
+  version- and generation-bound, URL from APP_ORIGIN fragment), active list,    
+  early revocation, public resolve/content endpoints with per-request checks    
+  and no session authority, minimal PublicViewer with polling, abort,           
+  Blob/frame teardown and clear expired/revoked states. Tests for valid,        
+  unknown, expired, revoked, deleted/restored (no revival), bound version,      
+  same-element matching, forged Host/Origin headers and no token leakage.       
+                                                                                
+  Preserve the approved architecture, security boundaries, atomic publication   
+  and recovery invariants. Run applicable unit, integration, authorization,     
+  concurrency and security tests alongside development against the real test    
+  database. Update the verification log, decisions, architecture, threat model, 
+  limitations, status lines and memory with actual results. Do not introduce    
+  unrelated features, modify infrastructure unnecessarily, bypass failed gates  
+  or claim unverified results. Do not commit or push.                           
+                                                                                
+  Stop after Phase 4 and give a concise report covering completed               
+  functionality, test results, security findings, blockers, remaining risks and 
+  Phase 5 readiness, plus a continuation prompt for the next chat. Do not       
+  begin Phase 5 without my approval.                                            
+
+  Read 11 files, ran 2 shell commands, recalled 3 memories (ctrl+o to expand)
+
+● Reading the existing Phase 0–2 code before implementing Phase 3.
+
+  Searched for 1 pattern, read 18 files, ran 1 shell command (ctrl+o to expand)
+
+> what are you doing... time is less,... only 30min left                        
+
+● Only about 30 minutes remain, so I'm narrowing Phase 3 to a minimal slice
+  (sharing, roles, trash/restore, ownership lock, recovery) with tests, and
+  Phase 4 links won't make it; I'll note that in the docs. · summary
+
+● Update(shared\contracts.ts)
+  ⎿  Added 29 lines, removed 1 line
+      62    createdAt: string;
+      63  }
+      64 
+      65 +/** Minimal shared deletion notice (plan §7.4): no type, size, 
+         +versions, grants or links. */                                  
+      66 +export interface TombstoneSummary {                            
+      67 +  id: string;                                                  
+      68 +  state: 'deleted';                                            
+      69 +  filename: string;                                            
+      70 +  deletedAt: string;                                           
+      71 +  deletedBy: { displayName: string };                          
+      72 +}                                                              
+      73 +                                                               
+      74 +export type DocumentListItem = DocumentSummary | TombstoneSumma
+         +ry;                                                            
+      75 +                                                               
+      76 +export interface GrantSummary {                                
+      77 +  kind: 'user' | 'group';                                      
+      78 +  targetId: string;                                            
+      79 +  name: string;                                                
+      80 +  level: 'view' | 'edit';                                      
+      81 +  grantedAt: string;                                           
+      82 +}                                                              
+      83 +                                                               
+      84 +export interface GroupSummary {                                
+      85 +  id: string;                                                  
+      86 +  name: string;                                                
+      87 +  members: UserReference[];                                    
+      88 +}                                                              
+      89 +                                                               
+      90  export interface DocumentSummary {
+      91    id: string;
+      67 -  state: 'active';                                             
+      92 +  state: 'active' | 'trashed';                                 
+      93 +  deletedAt: string | null;                                    
+      94 +  deletedBy: { displayName: string } | null;                   
+      95 +  purgeAt: string | null;                                      
+      96    filename: string;
+      97    type: DocumentType;
+      98    size: number;
+
+● Update(server\src\services\documents.ts)
+  ⎿  Added 6 lines, removed 2 lines
+      293 
+      294    type SummarySource = Pick<
+      295      DocumentRecord,
+      296 -    '_id' | 'ownerId' | 'filename' | 'type' | 'latestSize' | '
+          -latestVersionNumber' | 'createdAt' | 'updatedAt' | 'state' | '
+          -userGrants' | 'groupGrants' | 'purgeAt'                       
+      296 +    '_id' | 'ownerId' | 'filename' | 'type' | 'latestSize' | '
+          +latestVersionNumber' | 'createdAt' | 'updatedAt' | 'state' | '
+          +userGrants' | 'groupGrants' | 'purgeAt' | 'deletedAt' | 'delet
+          +edByName'                                                     
+      297    > & { latestVersion: VersionRecord | undefined };
+      298 
+      299    function toSummary(identity: Identity, source: SummarySource
+           , owner: UserReference | undefined): DocumentSummary {
+      300 +    const trashed = source.state === 'trashed';               
+      301      return {
+      302        id: source._id,
+      302 -      state: 'active',                                        
+      303 +      state: trashed ? 'trashed' : 'active',                  
+      304 +      deletedAt: trashed && source.deletedAt ? source.deletedA
+          +t.toISOString() : null,                                       
+      305 +      deletedBy: trashed ? { displayName: source.deletedByName
+          + ?? 'Unknown user' } : null,                                  
+      306 +      purgeAt: trashed && source.purgeAt ? source.purgeAt.toIS
+          +OString() : null,                                             
+      307        filename: source.filename,
+      308        type: source.type,
+      309        size: source.latestSize,
+
+● Now the list (tombstones + trash scope) and the lifecycle operations.
+
+● Update(server\src\services\documents.ts)
+  ⎿  Added 13 lines, removed 2 lines
+      326    // ---------------------------------------------------------
+           ------- reads
+      327 
+      328    /** Authorized listing: one predicate drives the page and th
+           e count (plan §7.4). */
+      329 -  async function list(identity: Identity, query: ListQuery): P
+          -romise<{ items: DocumentSummary[]; total: number }> {         
+      330 -    const match: Filter<DocumentRecord> = { ...visibilityFilte
+          -r(identity, ['active']) };                                    
+      329 +  async function list(identity: Identity, query: ListQuery): P
+          +romise<{ items: DocumentListItem[]; total: number }> {        
+      330 +    const now = clock.now();                                  
+      331 +    let match: Filter<DocumentRecord>;                        
+      332 +    if (query.scope === 'trash') {                            
+      333 +      // Owner/admin trash: unexpired trashed records the call
+          +er owns (admins: all).                                        
+      334 +      match = { ...visibilityFilter(identity, ['trashed']), pu
+          +rgeAt: { $gt: now } };                                        
+      335 +      if (identity.user.role !== 'admin') match.ownerId = iden
+          +tity.user.id;                                                 
+      336 +    } else if (query.type) {                                  
+      337 +      // Tombstones are excluded from type-filtered results to
+          + prevent type inference.                                      
+      338 +      match = { ...visibilityFilter(identity, ['active']) };  
+      339 +    } else {                                                  
+      340 +      match = { ...visibilityFilter(identity, ['active', 'tras
+          +hed']), $and: [{ $or: [{ state: 'active' }, { purgeAt: { $gt: 
+          +now } }] }] };                                                
+      341 +    }                                                         
+      342      const search = query.q ? normalizeForSearch(query.q.trim()
+           ) : '';
+      343      if (search) match.filenameNormalized = { $regex: escapeReg
+           ex(search) };
+      344      if (query.type) match.type = query.type;
+
+● Update(server\src\services\documents.ts)
+  ⎿  Added 2 lines
+      364                    userGrants: 1,
+      365                    groupGrants: 1,
+      366                    purgeAt: 1,
+      367 +                  deletedAt: 1,                               
+      368 +                  deletedByName: 1,                           
+      369                    latestVersion: { $arrayElemAt: ['$versions',
+            -1] },
+      370                  },
+      371                },
+
+● Update(server\src\services\documents.ts)
+  ⎿  Added 18 lines, removed 4 lines
+      378      const items = result?.items ?? [];
+      379      const owners = await userReferences(items.map((item) => it
+           em.ownerId));
+      380      return {
+      381 -      items: items.map((item) => toSummary(identity, item, own
+          -ers.get(item.ownerId))),                                      
+      381 +      items: items.map((item): DocumentListItem => {          
+      382 +        if (item.state === 'trashed' && query.scope !== 'trash
+          +') {                                                          
+      383 +          return {                                            
+      384 +            id: item._id,                                     
+      385 +            state: 'deleted',                                 
+      386 +            filename: item.filename,                          
+      387 +            deletedAt: (item.deletedAt ?? now).toISOString(), 
+      388 +            deletedBy: { displayName: item.deletedByName ?? 'U
+          +nknown user' },                                               
+      389 +          };                                                  
+      390 +        }                                                     
+      391 +        return toSummary(identity, item, owners.get(item.owner
+          +Id));                                                         
+      392 +      }),                                                     
+      393        total: result?.total[0]?.count ?? 0,
+      394      };
+      395    }
+      396 
+      397 +  // Trashed content is readable only by owners and admins; ca
+          +nDocument enforces it.                                        
+      398 +  const READABLE: DocumentState[] = ['active', 'trashed'];    
+      399 +                                                              
+      400    async function get(identity: Identity, documentId: string):
+           Promise<DocumentDetail> {
+      387 -    const document = await loadAuthorizedDocument(database, id
+          -entity, documentId, 'view', clock.now());                     
+      401 +    const document = await loadAuthorizedDocument(database, id
+          +entity, documentId, 'view', clock.now(), READABLE);           
+      402      return toDetail(identity, document);
+      403    }
+      404 
+      405    async function versions(identity: Identity, documentId: stri
+           ng): Promise<VersionSummary[]> {
+      392 -    const document = await loadAuthorizedDocument(database, id
+          -entity, documentId, 'readVersions', clock.now());             
+      406 +    const document = await loadAuthorizedDocument(database, id
+          +entity, documentId, 'readVersions', clock.now(), READABLE);   
+      407      return [...document.versions].sort((a, b) => b.number - a.
+           number).map(toVersionSummary);
+      408    }
+      409 
+      410    /** Only published versions of an authorized parent are down
+           loadable (plan §9.3 step 5). */
+      411    async function openVersion(identity: Identity, documentId: s
+           tring, versionId: string) {
+      398 -    const document = await loadAuthorizedDocument(database, id
+          -entity, documentId, 'download', clock.now());                 
+      412 +    const document = await loadAuthorizedDocument(database, id
+          +entity, documentId, 'download', clock.now(), READABLE);       
+      413      const version = isUuid(versionId) ? document.versions.find
+           ((candidate) => candidate.id === versionId) : undefined;
+      414      if (!version) throw versionNotFound();
+      415      try {
+
+● Update(server\src\services\documents.ts)
+  ⎿  Added 168 lines, removed 1 line
+      772      return { document: await toDetail(identity, document), ver
+           sion: toVersionSummary(version) };
+      773    }
+      774 
+      775 -  return { list, get, versions, openVersion, upload, cancelUnp
+          -ublished, cancelAndCleanup };                                 
+      775 +  // ---------------------------------------------------------
+          +------- trash lifecycle (plan §10)                            
+      776 +                                                              
+      777 +  const TRASH_MS = 7 * 24 * 60 * 60 * 1000;                   
+      778 +  const LIVE_FILTER = [{ 'live.state': { $in: [...LIVE_RESERVA
+          +TION_STATES] } }];                                            
+      779 +  const stateChanged = () => conflict('DOCUMENT_STATE_CHANGED'
+          +, 'The document changed. Please refresh and retry.');         
+      780 +                                                              
+      781 +  /** Cleans every cancelled reservation whose writer has sett
+          +led. True when none remain. */                                
+      782 +  async function cleanupCancelled(documentId: string): Promise
+          +<boolean> {                                                   
+      783 +    const document = await documents.findOne({ _id: documentId
+          + });                                                          
+      784 +    for (const entry of document?.pendingUploads ?? []) {     
+      785 +      if (entry.state === 'cancelRequested' && entry.writerId 
+          +=== null) {                                                   
+      786 +        await cancelAndCleanup(documentId, entry.id, entry.sto
+          +rageKey);                                                     
+      787 +      }                                                       
+      788 +    }                                                         
+      789 +    const after = await documents.findOne({ _id: documentId })
+          +;                                                             
+      790 +    return !after || after.pendingUploads.length === 0;       
+      791 +  }                                                           
+      792 +                                                              
+      793 +  /**                                                         
+      794 +   * Soft delete: one conditional active-state write (revision
+          +-guarded) that records the                                    
+      795 +   * actor, sets purgeAt, increments revision, lifecycle and l
+          +ink generations and cancels                                   
+      796 +   * unpublished reservations while preserving live writer IDs
+          + (plan §10.2).                                                
+      797 +   */                                                         
+      798 +  async function softDelete(identity: Identity, documentId: st
+          +ring): Promise<void> {                                        
+      799 +    for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; attem
+          +pt += 1) {                                                    
+      800 +      const now = clock.now();                                
+      801 +      const document = await loadAuthorizedDocument(database, 
+          +identity, documentId, 'softDelete', now);                     
+      802 +      const result = await documents.updateOne(               
+      803 +        { _id: document._id, state: 'active', revision: docume
+          +nt.revision },                                                
+      804 +        {                                                     
+      805 +          $set: {                                             
+      806 +            state: 'trashed',                                 
+      807 +            deletedAt: now,                                   
+      808 +            deletedById: identity.user.id,                    
+      809 +            deletedByName: identity.user.displayName,         
+      810 +            purgeAt: new Date(now.getTime() + TRASH_MS),      
+      811 +            'pendingUploads.$[live].state': 'cancelRequested',
+      812 +          },                                                  
+      813 +          $inc: { revision: 1, lifecycleGeneration: 1, linkGen
+          +eration: 1 },                                                 
+      814 +        },                                                    
+      815 +        { arrayFilters: LIVE_FILTER },                        
+      816 +      );                                                      
+      817 +      if (result.modifiedCount === 1) {                       
+      818 +        await cleanupCancelled(document._id);                 
+      819 +        return;                                               
+      820 +      }                                                       
+      821 +      await sleep(1 + Math.random() * 4);                     
+      822 +    }                                                         
+      823 +    throw stateChanged();                                     
+      824 +  }                                                           
+      825 +                                                              
+      826 +  /** Exact restore before purgeAt; never resets generations o
+          +r revives links (plan §10.4). */                              
+      827 +  async function restore(identity: Identity, documentId: strin
+          +g): Promise<DocumentDetail> {                                 
+      828 +    for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; attem
+          +pt += 1) {                                                    
+      829 +      const now = clock.now();                                
+      830 +      const document = await loadAuthorizedDocument(database, 
+          +identity, documentId, 'restore', now, ['trashed']);           
+      831 +      const result = await documents.updateOne(               
+      832 +        { _id: document._id, state: 'trashed', revision: docum
+          +ent.revision, purgeAt: { $gt: now } },                        
+      833 +        { $set: { state: 'active', deletedAt: null, deletedByI
+          +d: null, deletedByName: null, purgeAt: null }, $inc: { revisio
+          +n: 1 } },                                                     
+      834 +      );                                                      
+      835 +      if (result.modifiedCount === 1) return get(identity, doc
+          +ument._id);                                                   
+      836 +      await sleep(1 + Math.random() * 4);                     
+      837 +    }                                                         
+      838 +    throw stateChanged();                                     
+      839 +  }                                                           
+      840 +                                                              
+      841 +  /**                                                         
+      842 +   * Finishes a claimed purge: waits for writers and cleanup, 
+          +removes published files                                       
+      843 +   * idempotently, then deletes metadata conditionally. 'pendi
+          +ng' keeps work for retry.                                     
+      844 +   */                                                         
+      845 +  async function finishPurge(documentId: string): Promise<'rem
+          +oved' | 'pending'> {                                          
+      846 +    await cleanupCancelled(documentId);                       
+      847 +    const document = await documents.findOne({ _id: documentId
+          +, state: 'purging' });                                        
+      848 +    if (!document) return 'removed';                          
+      849 +    if (document.pendingUploads.length > 0) return 'pending'; 
+      850 +    for (const version of document.versions) {                
+      851 +      try {                                                   
+      852 +        await store.remove(version.storageKey);               
+      853 +      } catch (error) {                                       
+      854 +        logger.error({ event: 'purge_unlink_failed', documentI
+          +d, versionId: version.id, errorName: (error as Error).name });
+      855 +        return 'pending';                                     
+      856 +      }                                                       
+      857 +    }                                                         
+      858 +    const removed = await documents.deleteOne({ _id: documentI
+          +d, state: 'purging', revision: document.revision, 'pendingUplo
+          +ads.0': { $exists: false } });                                
+      859 +    if (removed.deletedCount === 1) return 'removed';         
+      860 +    return (await documents.findOne({ _id: documentId })) ? 'p
+          +ending' : 'removed';                                          
+      861 +  }                                                           
+      862 +                                                              
+      863 +  /** Authorized permanent delete: conditional trashed -> purg
+          +ing claim against restore. */                                 
+      864 +  async function permanentDelete(identity: Identity, documentI
+          +d: string): Promise<'removed' | 'pending'> {                  
+      865 +    for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; attem
+          +pt += 1) {                                                    
+      866 +      const now = clock.now();                                
+      867 +      const document = await loadAuthorizedDocument(database, 
+          +identity, documentId, 'purge', now, ['trashed']);             
+      868 +      const result = await documents.updateOne(               
+      869 +        { _id: document._id, state: 'trashed', revision: docum
+          +ent.revision, purgeAt: { $gt: now } },                        
+      870 +        { $set: { state: 'purging', 'pendingUploads.$[live].st
+          +ate': 'cancelRequested' }, $inc: { revision: 1 } },           
+      871 +        { arrayFilters: LIVE_FILTER },                        
+      872 +      );                                                      
+      873 +      if (result.modifiedCount === 1) return finishPurge(docum
+          +ent._id);                                                     
+      874 +      await sleep(1 + Math.random() * 4);                     
+      875 +    }                                                         
+      876 +    throw stateChanged();                                     
+      877 +  }                                                           
+      878 +                                                              
+      879 +  let purgeRun: Promise<void> | null = null;                  
+      880 +                                                              
+      881 +  /** Single-flight purge cycle: claims expired trash and resu
+          +mes interrupted purges. */                                    
+      882 +  function runPurgeCycle(): Promise<void> {                   
+      883 +    purgeRun ??= (async () => {                               
+      884 +      const now = clock.now();                                
+      885 +      const expired = await documents.find({ state: 'trashed',
+          + purgeAt: { $lte: now } }, { projection: { _id: 1 } }).limit(1
+          +00).toArray();                                                
+      886 +      for (const { _id } of expired) {                        
+      887 +        await documents.updateOne(                            
+      888 +          { _id, state: 'trashed', purgeAt: { $lte: now } },  
+      889 +          { $set: { state: 'purging', 'pendingUploads.$[live].
+          +state': 'cancelRequested' }, $inc: { revision: 1 } },         
+      890 +          { arrayFilters: LIVE_FILTER },                      
+      891 +        );                                                    
+      892 +      }                                                       
+      893 +      const purging = await documents.find({ state: 'purging' 
+          +}, { projection: { _id: 1 } }).limit(100).toArray();          
+      894 +      for (const { _id } of purging) {                        
+      895 +        try {                                                 
+      896 +          await finishPurge(_id);                             
+      897 +        } catch (error) {                                     
+      898 +          logger.error({ event: 'purge_failed', documentId: _i
+          +d, errorName: (error as Error).name });                       
+      899 +        }                                                     
+      900 +      }                                                       
+      901 +    })().finally(() => {                                      
+      902 +      purgeRun = null;                                        
+      903 +    });                                                       
+      904 +    return purgeRun;                                          
+      905 +  }                                                           
+      906 +                                                              
+      907 +  /**                                                         
+      908 +   * Startup recovery. Callers must hold exclusive process own
+          +ership first (plan §9.4):                                     
+      909 +   * only then can predecessor writers and cleanup claimants b
+          +e treated as stopped.                                         
+      910 +   */                                                         
+      911 +  async function recover(): Promise<{ documents: number }> {  
+      912 +    const affected = await documents.find({ 'pendingUploads.0'
+          +: { $exists: true } }, { projection: { _id: 1 } }).toArray(); 
+      913 +    for (const { _id } of affected) {                         
+      914 +      for (let attempt = 0; attempt < TRANSITION_ATTEMPTS; att
+          +empt += 1) {                                                  
+      915 +        const document = await documents.findOne({ _id });    
+      916 +        if (!document || document.pendingUploads.length === 0)
+          + break;                                                       
+      917 +        const result = await documents.updateOne(             
+      918 +          { _id, revision: document.revision },               
+      919 +          { $set: { 'pendingUploads.$[].state': 'cancelRequest
+          +ed', 'pendingUploads.$[].writerId': null }, $inc: { revision: 
+          +1 } },                                                        
+      920 +        );                                                    
+      921 +        if (result.modifiedCount === 1) break;                
+      922 +      }                                                       
+      923 +      await cleanupCancelled(_id);                            
+      924 +    }                                                         
+      925 +    await runPurgeCycle();                                    
+      926 +    return { documents: affected.length };                    
+      927 +  }                                                           
+      928 +                                                              
+      929 +  return {                                                    
+      930 +    list,                                                     
+      931 +    get,                                                      
+      932 +    versions,                                                 
+      933 +    openVersion,                                              
+      934 +    upload,                                                   
+      935 +    cancelUnpublished,                                        
+      936 +    cancelAndCleanup,                                         
+      937 +    softDelete,                                               
+      938 +    restore,                                                  
+      939 +    permanentDelete,                                          
+      940 +    runPurgeCycle,                                            
+      941 +    recover,                                                  
+      942 +  };                                                          
+      943  }
+      944 
+      945  export type DocumentService = ReturnType<typeof createDocument
+           Service>;
+
+● Update(server\src\services\documents.ts)
+  ⎿  Added 1 line
+      79  }
+      80 
+      81  export interface ListQuery {
+      82 +  scope?: 'documents' | 'trash' | undefined;                   
+      83    q?: string | undefined;
+      84    type?: DocumentType | undefined;
+      85    page: number;
+
+● Update(server\src\services\documents.ts)
+  ⎿  Added 1 line
+      3  import { BSON, type Filter, type UpdateFilter } from 'mongodb';
+      4  import type {
+      5    DocumentDetail,
+      6 +  DocumentListItem,                                             
+      7    DocumentSummary,
+      8    DocumentType,
+      9    UploadResult,
+
+● Update(server\src\routes\documents.ts)
+  ⎿  Added 1 line, removed 1 line
+      16  const listQuerySchema = z.strictObject({
+      17    q: z.string().max(MAX_SEARCH_LENGTH).optional(),
+      18    type: z.enum(DOCUMENT_TYPES).optional(),
+      19 -  scope: z.literal('documents').optional(),                    
+      19 +  scope: z.enum(['documents', 'trash']).optional(),            
+      20    page: z.coerce.number().int().min(1).max(100_000).default(1),
+      21    limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).defa
+          ult(DEFAULT_PAGE_SIZE),
+      22  });
+
+● Update(server\src\routes\documents.ts)
+  ⎿  Added 2 lines, removed 2 lines
+      46    router.get('/documents', async (req, res) => {
+      47      const parsed = listQuerySchema.safeParse(req.query);
+      48      if (!parsed.success) throw badRequest('INVALID_QUERY', 'The
+           search or filter parameters are not valid.');
+      49 -    const { page, limit, q, type } = parsed.data;              
+      50 -    const { items, total } = await service.list(getIdentity(req
+         -), { page, limit, q, type });                                  
+      49 +    const { page, limit, q, type, scope } = parsed.data;       
+      50 +    const { items, total } = await service.list(getIdentity(req
+         +), { page, limit, q, type, scope });                           
+      51      res.json({ data: items, pagination: { page, limit, total }
+          });
+      52    });
+      53 
+
+● Update(server\src\routes\documents.ts)
+  ⎿  Added 15 lines
+      79      res.json({ data: await service.get(getIdentity(req), param(
+          req, 'id')) });
+      80    });
+      81 
+      82 +  router.delete('/documents/:id', async (req, res) => {        
+      83 +    await service.softDelete(getIdentity(req), param(req, 'id')
+         +);                                                             
+      84 +    res.status(204).end();                                     
+      85 +  });                                                          
+      86 +                                                               
+      87 +  router.post('/documents/:id/restore', async (req, res) => {  
+      88 +    res.json({ data: await service.restore(getIdentity(req), pa
+         +ram(req, 'id')) });                                            
+      89 +  });                                                          
+      90 +                                                               
+      91 +  // 204 after cleanup, 202 while durable cleanup is still pend
+         +ing (plan §12.7).                                              
+      92 +  router.delete('/documents/:id/permanent', async (req, res) =>
+         + {                                                             
+      93 +    const outcome = await service.permanentDelete(getIdentity(r
+         +eq), param(req, 'id'));                                        
+      94 +    res.status(outcome === 'removed' ? 204 : 202).end();       
+      95 +  });                                                          
+      96 +                                                               
+      97    router.get('/documents/:id/versions', async (req, res) => {
+      98      res.json({ data: await service.versions(getIdentity(req), p
+          aram(req, 'id')) });
+      99    });
+
+● Now sharing, administration routes and the ownership lock.
+
+● Write(server\src\routes\sharing.ts)
+  ⎿  Wrote 124 lines to server\src\routes\sharing.ts
+      1 import { Router, type Request } from 'express';
+      2 import { z } from 'zod';
+      3 import type { GrantSummary } from '../../../shared/contracts.js';
+      4 import type { Clock } from '../config.js';
+      5 import type { Database } from '../db.js';
+      6 import { AppError, badRequest, conflict, forbidden } from '../err
+        ors.js';
+      7 import type { DocumentRecord, GrantRecord } from '../models.js';
+      8 import { canDocument, canGlobal, isUuid, loadAuthorizedDocument,
+        type Identity } from '../policy.js';
+     … +116 lines (ctrl+o to expand)
+
+● Write(server\src\routes\administration.ts)
+  ⎿  Wrote 126 lines to server\src\routes\administration.ts
+       1 import { Router, type Request } from 'express';
+       2 import { z } from 'zod';
+       3 import { USER_ROLES, type GroupSummary } from '../../../shared/c
+         ontracts.js';
+       4 import type { Clock } from '../config.js';
+       5 import type { Database } from '../db.js';
+       6 import { AppError, badRequest, conflict, forbidden, unauthentica
+         ted } from '../errors.js';
+       7 import type { GroupRecord } from '../models.js';
+       8 import { canGlobal, isUuid, resolveIdentity, toPublicUser } from
+     … +119 lines (~5 KB) (ctrl+o to expand)
+
+● Write(server\src\lifecycle.ts)
+  ⎿  Wrote 52 lines to server\src\lifecycle.ts
+       1 import { createHash } from 'node:crypto';
+       2 import net from 'node:net';
+       3 import os from 'node:os';
+       4 import path from 'node:path';
+       5 
+       6 /**
+       7  * Exclusive OS-backed process ownership for one storage root +
+         database (plan §9.4).
+       8  * The lock is a listening local socket (a named pipe on Windows
+         ): the kernel refuses a
+     … +44 lines (ctrl+o to expand)
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(server\src\server.ts)
+  ⎿  Added 27 lines, removed 3 lines
+      19    const database = await connectDatabase(config.mongoUri);
+      20    await ensureIndexes(database);
+      21 
+      22 +  // Exclusive ownership before recovery, workers or listening 
+         +(plan §9.4). Held until exit.                                  
+      23 +  let ownership;                                               
+      24 +  try {                                                        
+      25 +    ownership = await acquireOwnership(store.root, database.db.
+         +databaseName);                                                 
+      26 +  } catch (error) {                                            
+      27 +    await database.client.close();                             
+      28 +    throw error;                                               
+      29 +  }                                                            
+      30 +                                                               
+      31    const serveClient = existsSync(path.join(clientDist, 'index.h
+          tml'));
+      23 -  const { app } = createApp({                                  
+      32 +  const { app, documents } = createApp({                       
+      33      config,
+      34      database,
+      35      store,
+      36      logger: consoleLogger,
+      37 +    ownership,                                                 
+      38      ...(serveClient ? { clientDist } : {}),
+      39    });
+      40 +  const recovered = await documents.recover();                 
+      41 +  consoleLogger.info({ event: 'startup_recovery_completed', doc
+         +umentsWithReservations: recovered.documents });                
+      42 +                                                               
+      43 +  // Seven-day automatic purge: every 60 s, single-flight, stop
+         +ped during shutdown.                                           
+      44 +  const purgeTimer = setInterval(() => {                       
+      45 +    documents.runPurgeCycle().catch((error: unknown) => console
+         +Logger.error({ event: 'purge_cycle_failed', errorName: (error a
+         +s Error).name }));                                             
+      46 +  }, 60_000);                                                  
+      47 +                                                               
+      48    const server: Server = app.listen(config.port, '127.0.0.1', (
+          ) => {
+      49      consoleLogger.info({ event: 'server_listening', port: confi
+          g.port, database: database.db.databaseName, servesClient: serve
+          Client });
+      50    });
+     ...
+      54      if (shuttingDown) return;
+      55      shuttingDown = true;
+      56      consoleLogger.info({ event: 'server_shutdown', signal });
+      39 -    // server.close waits for in-flight requests (including upl
+         -oad operations) to finish.                                     
+      57 +    clearInterval(purgeTimer);                                 
+      58 +    // server.close waits for in-flight requests (including upl
+         +oad operations) to finish;                                     
+      59 +    // the database closes after the last purge settles and own
+         +ership is released last.                                       
+      60      server.close(() => {
+      41 -      database.client.close().finally(() => process.exit(0));  
+      61 +      documents                                                
+      62 +        .runPurgeCycle()                                       
+      63 +        .catch(() => undefined)                                
+      64 +        .then(() => database.client.close())                   
+      65 +        .finally(() => ownership.release().finally(() => proces
+         +s.exit(0)));                                                   
+      66      });
+      67    };
+      68    process.on('SIGINT', () => shutdown('SIGINT'));
+
+● Update(server\src\server.ts)
+  ⎿  Added 1 line
+       5  import { createApp } from './app.js';
+       6  import { consoleLogger, loadConfig } from './config.js';
+       7  import { connectDatabase, ensureIndexes } from './db.js';
+       8 +import { acquireOwnership } from './lifecycle.js';             
+       9  import { createFileStore } from './storage.js';
+      10 
+      11  async function main(): Promise<void> {
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Typecheck passes. Writing the Phase 3 test suite.
+
+● Write(tests\lifecycle.test.ts)
+  ⎿  Wrote 342 lines to tests\lifecycle.test.ts
+       1 import { randomUUID } from 'node:crypto';
+       2 import { afterAll, beforeAll, describe, expect, it } from 'vites
+         t';
+       3 import request from 'supertest';
+       4 import { acquireOwnership } from '../server/src/lifecycle.js';
+       5 import type { UploadHooks } from '../server/src/services/documen
+         ts.js';
+       6 import { createTestContext, csrf, download, loginAgent, upload,
+         userId, type TestContext } from './helpers.js';
+       7 
+     … +335 lines (ctrl+o to expand)
+
+  Ran 2 shell commands · 1 failed (ctrl+o to expand)
+
+● Test defect: advancing the clock 7 days also expires the test sessions (401).
+  Re-logging in after the clock jump.
+
+● Update(tests\lifecycle.test.ts)
+  ⎿  Added 4 lines
+      192      const key = (await ctx.database.documents.findOne({ _id: d
+           oc.id }))!.versions[0]!.storageKey;
+      193      await csrf(bob.delete(`/api/v1/documents/${doc.id}`));
+      194      ctx.clock.advance(7 * DAY - 1);
+      195 +    bob = await loginAgent(ctx.app, 'bob'); // sessions also h
+          +ave a seven-day lifetime                                      
+      196      expect((await bob.get(`/api/v1/documents/${doc.id}`)).stat
+           us).toBe(200);
+      197      ctx.clock.advance(1);
+      198      expect((await bob.get(`/api/v1/documents/${doc.id}`)).stat
+           us).toBe(404);
+      199 +    alice = await loginAgent(ctx.app, 'alice');               
+      200 +    charlie = await loginAgent(ctx.app, 'charlie');           
+      201 +    david = await loginAgent(ctx.app, 'david');               
+      202      expect((await csrf(bob.post(`/api/v1/documents/${doc.id}/r
+           estore`))).status).toBe(404);
+      203      await ctx.created.documents.runPurgeCycle();
+      204      expect(await ctx.database.documents.findOne({ _id: doc.id
+           })).toBeNull();
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All 17 Phase 3 tests pass. Running the full gate now.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Gate passes (typecheck, 265 tests, 211 in test:auth, build). Quick live check
+  of server startup with ownership:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Live smoke passes: the first server is ready with ownershipHeld:true, and a
+  second instance is refused with EADDRINUSE before recovery. Updating the docs
+  and memory now.
+
+  Ran 3 shell commands, wrote 1 memory (ctrl+o to expand)
+
+● Found an encoding bug: PowerShell 5.1 Get-Content -Raw read UTF-8 files as
+  ANSI, so files I rewrote that way have mojibake. Checking which ones and
+  repairing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+> continue phase 4 also if phase 3 passed / completed in this same chat         
+
+● Phase 3 passed; repairing the encoding first, then starting Phase 4.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● README was stored as UTF-16 in HEAD and is now UTF-8 (content intact, 0
+  mojibake); AGENTS.md reverted to its original text because my earlier replace
+  never matched. Checking both quickly:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Encoding repaired. README is now UTF-8 and its content is intact; I'll note
+  this in the docs. Implementing Phase 4.
+
+● Write(server\src\routes\links.ts)
+  ⎿  Wrote 185 lines to server\src\routes\links.ts
+       1 import { randomUUID } from 'node:crypto';
+       2 import { pipeline } from 'node:stream/promises';
+       3 import { Router, type Request, type RequestHandler } from 'expre
+         ss';
+       4 import { z } from 'zod';
+       5 import { LINK_DURATIONS_MINUTES, type LinkSummary, type PublicLi
+         nkInfo } from '../../../shared/contracts.js';
+       6 import type { Clock, Logger } from '../config.js';
+       7 import type { Database } from '../db.js';
+       8 import { AppError, badRequest, conflict, storageUnavailable } fr
+     … +178 lines (~8 KB) (ctrl+o to expand)
+
+● Update(shared\contracts.ts)
+  ⎿  Added 18 lines
+       81    grantedAt: string;
+       82  }
+       83 
+       84 +export const LINK_DURATIONS_MINUTES = [1, 15, 60, 1440] as con
+          +st;                                                           
+       85 +                                                              
+       86 +export interface LinkSummary {                                
+       87 +  id: string;                                                 
+       88 +  versionId: string;                                          
+       89 +  versionNumber: number;                                      
+       90 +  createdAt: string;                                          
+       91 +  expiresAt: string;                                          
+       92 +}                                                             
+       93 +                                                              
+       94 +export interface PublicLinkInfo {                             
+       95 +  filename: string;                                           
+       96 +  type: DocumentType;                                         
+       97 +  size: number;                                               
+       98 +  expiresAt: string;                                          
+       99 +  serverTime: string;                                         
+      100 +}                                                             
+      101 +                                                              
+      102  export interface GroupSummary {
+      103    id: string;
+      104    name: string;
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(server\src\app.ts)
+  ⎿  Added 8 lines
+      152      'Too many login attempts. Please wait and try again.',
+      153    );
+      154    api.use(createPublicAuthRouter({ database, clock, cookieSecu
+           re: config.cookieSecure, loginLimiter }));
+      155 +  const linkDeps = { database, clock, logger, store: options.s
+          +tore, appOrigin: config.appOrigin };                          
+      156 +  // Anonymous link endpoints: token-only authority; generous 
+          +limit keeps 3 s viewer polling working.                       
+      157 +  const publicLimiter = createRateLimiter(                    
+      158 +    options.publicRateLimit ?? { windowMs: 60 * 1000, limit: 1
+          +20 },                                                         
+      159 +    'TOO_MANY_REQUESTS',                                      
+      160 +    'Too many requests. Please wait and try again.',          
+      161 +  );                                                          
+      162 +  api.use(createPublicLinkRouter({ ...linkDeps, limiter: publi
+          +cLimiter }));                                                 
+      163 
+      164    const slots = new UploadSlots(options.uploadSlots ?? 4);
+      165    const documents = createDocumentService({
+
+● Update(server\src\app.ts)
+  ⎿  Added 1 line
+      184    protectedRouter.use(createDocumentRouter({ service: document
+           s, uploadLimiter }));
+      185    protectedRouter.use(createSharingRouter({ database, clock })
+           );
+      186    protectedRouter.use(createAdministrationRouter({ database, c
+           lock }));
+      187 +  protectedRouter.use(createLinkRouter(linkDeps));            
+      188    api.use(protectedRouter);
+      189 
+      190    app.use('/api/v1', api);
+
+● Update(server\src\app.ts)
+  ⎿  Added 1 line
+      12  import { createAdministrationRouter } from './routes/administra
+          tion.js';
+      13  import { createDocumentRouter } from './routes/documents.js';
+      14  import { createSharingRouter } from './routes/sharing.js';
+      15 +import { createLinkRouter, createPublicLinkRouter } from './rou
+         +tes/links.js';                                                 
+      16  import type { ProcessOwnership } from './lifecycle.js';
+      17  import {
+      18    assignRequestId,
+
+● Update(server\src\app.ts)  ⎿  Added 1 line
+      33    logger?: Logger;
+      34    loginRateLimit?: RateLimitSettings;
+      35    uploadRateLimit?: RateLimitSettings;
+      36 +  publicRateLimit?: RateLimitSettings;                         
+      37    /** Concurrent buffered uploads per process (plan §9.2). */
+      38    uploadSlots?: number;
+      39    hooks?: UploadHooks;
+
+● Now the minimal PublicViewer and the link tests.
+
+● Write(client\src\pages\PublicViewer.tsx)
+  ⎿  Wrote 151 lines to client\src\pages\PublicViewer.tsx
+       1 import { useEffect, useRef, useState } from 'react';
+       2 import { API_BASE, CSRF_HEADER, type ApiErrorBody, type PublicLi
+         nkInfo } from '../../../shared/contracts';
+       3 
+       4 // Anonymous view-only viewer (plan §11.3). The fragment token i
+         s the only authority; no
+       5 // session cookie is sent. Polls every 3 s and tears everything 
+         down on expiry or revocation.
+       6 
+       7 type ViewState =
+     … +144 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Write(tests\links.test.ts)
+  ⎿  Wrote 148 lines to tests\links.test.ts
+       1 import { afterAll, beforeAll, describe, expect, it } from 'vites
+         t';
+       2 import request from 'supertest';
+       3 import type { Logger } from '../server/src/config.js';
+       4 import { TEST_ORIGIN, createTestContext, csrf, loginAgent, uploa
+         d, userId, type TestContext } from './helpers.js';
+       5 
+       6 // Phase 4: temporary view-only links (plan §§11, 12.4, 17.2 Lin
+         ks).
+       7 
+     … +141 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Link tests pass (8) and the route inventory matches. Running the full gate:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+> if phase 4 passed / completed! then continue phase 5 in this same chat        
+  immediately...                                                                
+
+  Read 1 file (ctrl+o to expand)
+
+● Phase 4 gate passes: 273 tests, 219 in test:auth, build OK, 0 built-asset leak
+  matches. Logging it, then starting Phase 5.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Background command "Run full tests, test:auth, build and asset leak scan"
+  completed (exit code 0)
+
+● Starting Phase 5: building the workspace UI (documents, details, versions,
+  sharing, links, trash, admin).
+
+● Write(client\src\pages\Workspace.tsx)
+  ⎿  Wrote 474 lines to client\src\pages\Workspace.tsx
+       1 import { useCallback, useEffect, useRef, useState, type ChangeEv
+         ent, type FormEvent } from 'react';
+       2 import {
+       3   API_BASE,
+       4   CSRF_HEADER,
+       5   DOCUMENT_TYPES,
+       6   FILE_NAME_HEADER,
+       7   LINK_DURATIONS_MINUTES,
+       8   MAX_FILE_BYTES,
+       9   type ApiPage,
+     … +465 lines (ctrl+o to expand)
+
+● Write(client\src\pages\Administration.tsx)
+  ⎿  Wrote 121 lines to client\src\pages\Administration.tsx
+       1 import { useCallback, useEffect, useState, type FormEvent } from
+          'react';
+       2 import { USER_ROLES, type GroupSummary, type PublicUser, type Us
+         erRole } from '../../../shared/contracts';
+       3 import { ApiError, apiRequest } from '../api';
+       4 
+       5 // Admin screen: role changes and group membership. The server r
+         e-checks admin rights.
+       6 
+       7 export function Administration({ onUnauthorized, onSelfChanged }
+     … +115 lines (~5 KB) (ctrl+o to expand)
+
+  Read 1 file, ran 2 shell commands (ctrl+o to expand)
+
+● Typecheck passes. Building and smoke-testing the compiled app:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Compiled server serves /, /share and /documents with the CSP, and admin login
+  works. Updating the docs and memory now (D ≈ 14:47).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+> if phase 5 passed / completed! then continue phase 6 in this same chat        
+  immediately...                                                                
+
+● Phase 5 is only partly verified: the UI builds and is served, but no browser
+  walkthrough has run. I'm fixing two stale ARCHITECTURE headings, then running
+  Phase 6's npm run verify. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● npm run verify passes (typecheck, build, 273 tests, exit 0). Recording it and
+  fixing the memory files:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Phases 3 and 4 pass their gates, but Phases 5 and 6 are only partly done
+  because I never tested the app in a real browser. It's 14:41 +05:30, about 6
+  minutes before the deadline you implied (around 14:47), so I've stopped.
+  Nothing is committed or pushed.
+
+  Test results
+
+  - Full check: npm run verify (typecheck, build and all tests) passed: 273
+    tests, 0 skipped.
+  - Authorization command: npm run test:auth passed 219 tests.
+  - Built-file scan: the client bundle contains no secrets, passwords or storage
+    paths.
+  - Live server: the built server became ready and holds its lock. A second copy
+    was refused before it touched anything. The pages /, /share and /documents
+    load with the security headers in place.
+  - Failures fixed:
+    - My first trash-expiry test moved the test clock forward 7 days, which also
+      expired the test logins. That was a mistake in the test, not the app, and
+      it's fixed.
+    - My PowerShell doc edits corrupted the accented and special characters in 5
+      files. I found it, repaired it and confirmed none remain.
+
+  What's done
+
+  - Phase 3: sharing with users and groups (view or edit) and taking access
+    away. Admins can change roles and manage groups; changes apply on the user's
+    next action. Self-demotion is blocked and at least one admin always
+    remains.
+    - Delete moves a document to trash. People it was shared with see only its
+      name, who deleted it and when.
+    - Restore brings back versions and sharing exactly as they were.
+    - Permanent delete waits for any upload still writing. It removes the files
+      safely and picks up again if interrupted.
+    - Trash is purged automatically after 7 days, checked every 60 seconds.
+    - A Windows OS-level lock stops a second copy of the server from running on
+      the same data. Startup cleans up uploads left unfinished by a crash.
+  - Phase 4: temporary view-only links of 1, 15, 60 or 1,440 minutes. Only a
+    hash of the link token is stored, and each link is tied to the version
+    current when it was created.
+    - The link URL comes from your configured address, so forged request headers
+      can't change it.
+    - You can list active links and end one early.
+    - The public viewer checks the link every 3 seconds and clears the document
+      when the link expires or is revoked.
+    - Deleting a document ends its links, and restoring it never brings them
+      back.
+  - Phase 5: the full workspace UI: search, type filter, numbered pages, upload,
+    document details with version history, sharing, links, trash and admin
+    screens, with layouts for phone widths.
+
+  What's missing
+
+  - Browser walkthrough not done: no tour of each user's flows in a browser,
+    refresh, phone width, keyboard use, PDF display or expiry while the viewer
+    is open. Phase 5's acceptance check isn't met until this happens.
+  - Demo: no screenshots or recording yet (required for submission).
+  - Confirmations: delete confirmations use the browser's built-in dialog, not a
+    custom accessible one.
+  - README encoding: README.md was stored as UTF-16 in the last commit and is
+    now UTF-8.
+  - Single server only: role-change ordering, upload limits and the purge timer
+    work for one server process only. This is written up in
+    KNOWN_LIMITATIONS.md.
+
+  Security findings
+
+  None open. Tests cover forged headers, guessed IDs, token leaks into logs or
+  responses, viewers gaining edit rights, editors granting edit, and links
+  reviving after restore.
+
+  Phase 7 readiness
+
+  Not ready: it needs the browser walkthrough and demo first, then the README
+  demo flow, the AI history export and a review for sensitive data.
+
+  Results are recorded in evidence/verification/VERIFICATION_LOG.md,
+  DECISIONS.md, KNOWN_LIMITATIONS.md, ARCHITECTURE.md, THREAT_MODEL.md,
+  README.md, AGENTS.md and memory.
+
+  Continuation prompt
+
+  Continue the Secure Document Workspace assessment. Phases 0–4 are verified, 
+  Phase 5 UI is
+  implemented but no browser walkthrough has been run, and Phase 6 is partial: 
+  `npm run verify`
+  passed with 273 tests and 219 in test:auth. All Phase 3–5 work is uncommitted 
+  on branch
+  phase-0-2-implementation. Read AGENTS.md, 
+  evidence/verification/VERIFICATION_LOG.md,
+  KNOWN_LIMITATIONS.md and DECISIONS.md first. Use Node 22.19.0 from PowerShell 
+  via the
+  process-local PATH prefix, read and write files as explicit UTF-8, and touch 
+  only the
+  sdw-mongodb container. Next: (1) Phase 6 browser walkthrough per plan §17.4 
+  (Alice, Bob,
+  Charlie, David, anonymous; refresh, mobile width, keyboard, PDF under CSP, 
+  link expiry in an
+  open viewer, revocation), fixing what fails and rerunning affected tests; 
+  capture screenshots
+  in evidence/demo. (2) Phase 7: README demo flow, final docs, AI history 
+  export, sensitive-data
+  review. Report actual results only. Do not commit or push unless I ask.
+
+✻ Cooked for 16m 26s · done 2:41 PM
+
+> Continue the Secure Document Workspace assessment. Phases 0–4 are verified,   
+  Phase 5 UI is                                                                 
+  implemented but no browser walkthrough has been run, and Phase 6 is partial:  
+  npm run verify                                                                
+  passed with 273 tests and 219 in test:auth. All Phase 3–5 work is uncommitted 
+  on branch                                                                     
+  phase-0-2-implementation. Read AGENTS.md,                                     
+  evidence/verification/VERIFICATION_LOG.md,                                    
+  KNOWN_LIMITATIONS.md and DECISIONS.md first. Use Node 22.19.0 from PowerShell 
+  via the                                                                       
+  process-local PATH prefix, read and write files as explicit UTF-8, and touch  
+  only the                                                                      
+  sdw-mongodb container. Next: (1) Phase 6 browser walkthrough per plan §17.4   
+  (Alice, Bob,                                                                  
+  Charlie, David, anonymous; refresh, mobile width, keyboard, PDF under CSP,    
+  link expiry in an                                                             
+  open viewer, revocation), fixing what fails and rerunning affected tests;     
+  capture screenshots                                                           
+  in evidence/demo. (2) Phase 7: README demo flow, final docs, AI history       
+  export, sensitive-data                                                        
+  review. Report actual results only. Do not commit or push unless I ask.       
+
+● The deadline you mentioned earlier (about 14:47 +05:30) has passed or is very
+  close. You've asked to continue, so I'm going ahead and will log the actual
+  times. First I'll check what browser tooling exists without installing
+  anything.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● I'm skipping a browser-automation package and instead driving the installed
+  headless Chrome over DevTools with Node 22's built-in WebSocket. · summary
+
+  Made 2 scratchpad edits +507 -1, ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● Of 20 steps, 18 passed. The Trash step failed because the click ran before the
+  list loaded, and my Blob-revocation check proved nothing since the page's CSP
+  blocked the test fetch. I'm checking the screenshots next. · summary
+
+  Read 2 files (ctrl+o to expand)
+
+● The PDF now renders under the app's CSP, and the Trash failure was my script
+  clicking before the list reloaded. I'm rerunning against a fresh demo
+  database, since the first run left data behind in the app database. · summary
+  Ran 2 shell commands (ctrl+o to expand)
+
+> if phase 6 passed / completed! then continue phase 7 in this same chat        
+  immediately...                                                                
+
+● The walkthrough passed all 20 steps with only the expected HTTP error
+  responses and no JavaScript or CSP problems. I'm checking two screenshots and
+  the server log for token leaks before stopping the server. · summary
+
+  Read 2 files, ran 1 shell command (ctrl+o to expand)
+
+● Phase 6 passes: 20/20 browser steps, 22 screenshots, and no token, cookie or
+  password in the server log. Starting Phase 7 with the sensitive-data review
+  and locating the AI history:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The secrets scan found no hits across 56 files, and .env matches the template.
+  I'm keeping the two session transcripts out of the repo for now, since they
+  contain your email address and need your review first; writing the final docs
+  next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Phases 6 and 7 are done, except the AI history export, which needs your review
+  first. Nothing is committed or pushed; it's 14:50 +05:30.
+
+  Phase 6 (browser walkthrough): passed.
+  - I drove your installed Chrome 158 headless, with one separate browser
+    session per user (Alice, Bob, Charlie, David and an anonymous visitor). No
+    packages were added. The script is saved as
+    evidence/verification/browser-walkthrough.mjs.
+  - Run 1 failed one of 20 steps, both problems in my test script:
+    - It clicked the list before it had reloaded after a restore.
+    - My check that the PDF viewer's temporary blob URL was released was
+      invalid. The app's own security policy blocks that kind of fetch, so the
+      check could never fail.
+
+    I fixed both. The app code did not change.
+  - Run 2 passed 20 of 20 steps, against a fresh, separately seeded demo
+    database (secure_document_workspace_demo). It covered:
+    - The real PDF displays in Chrome with no security-policy errors.
+    - Revoking a link early ends an open viewer within 3 seconds.
+    - An open viewer shows "Link expired" when time runs out, removes the
+      document and releases the temporary blob URL.
+    - Charlie's open session is refused on his next action after Alice demotes
+      him.
+    - David has no edit controls, and the server returns 403 when he tries to
+      create or delete.
+    - Charlie can't see Bob's private file, including by guessed ID (404).
+    - People a document was shared with see only a deletion notice; Bob can
+      restore it exactly, sharing included.
+    - The session survives a page refresh, the keyboard works (Tab, Enter,
+      Escape), and the phone-width layout switches to cards.
+  - The server log contains no link tokens, cookies or passwords. npm run verify
+    passed at 14:40 (273 tests), and no app code changed after that.
+  - 22 screenshots are in evidence/demo/, with results in
+    walkthrough-results.json.
+
+  Phase 7 (submission review): docs done.
+  - The README now has a demo walkthrough section with the screenshot list and
+    how to rerun it.
+  - Status lines, the verification log, decisions (including my two script
+    mistakes), limitations, architecture, threat model and memory are all
+    updated. I checked for garbled characters again and found none.
+  - Secrets check: 56 files scanned with 0 hits. .env, var/, dist/ and
+    node_modules/ are git-ignored, and .env matches the no-secrets template.
+  - Screenshots: only demo data. 08-bob-link-created.png shows a 1-minute link
+    token that expired at about 14:48.
+
+  Still open:
+  - AI history export: this needs you. The two local session transcripts (about
+    3.2 MB each, in the Claude Code project folder for this repo) contain your
+    email address and need redacting before they go anywhere. The earlier
+    planning conversations aren't in that folder.
+  - Not done:
+    - Recording: no screen recording, only screenshots.
+    - Mid-load expiry: a link expiring while the document is still loading was
+      never exercised in a browser.
+    - Delete confirmation: delete confirmations still use the browser's built-in
+      dialog.
+    - Docker bonus: not attempted.
+  - Leftover demo data: walkthrough run 1 left demo documents, a "Reviewers"
+    group and grants in the local app database. Nothing was reset or deleted.
+
+  Should I commit this work to the phase-0-2-implementation branch?
+
+✻ Cogitated for 8m 21s · done 2:50 PM
+
+> yes, commit it                                                                
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The message didn't reach git commit (a PowerShell quirk), so nothing was
+  committed. Retrying with the message in a file:
+
+  Made 1 scratchpad edit +20, ran 2 shell commands (ctrl+o to expand)
+
+● The Phase 3–7 work is committed as 4350365 on branch phase-0-2-implementation.
+  The working tree is clean. It isn't pushed or merged into main.
+
+  The commit has 50 files: the code, tests, docs, the browser walkthrough script
+  and its 22 screenshots. No .env, var/, dist/ or node_modules files are in it.
+  The first commit attempt failed because of a PowerShell quirk and committed
+  nothing, so I retried with the message in a file.
+
+  The AI history export is still open. The two local session transcripts need
+  your email address removed before they can be included.
+
+✻ Churned for 28s · done 2:51 PM
+
+> push it                                                                       
+
+  Pushed to phase-0-2-implementation, ran 1 shell command (ctrl+o to expand)
+
+● The branch phase-0-2-implementation (latest commit 4350365) is now on GitHub
+  at origin/phase-0-2-implementation, and your local branch tracks it. It's a
+  new remote branch; nothing was force-pushed, main is unchanged, and I haven't
+  opened a pull request.
+
+  To open one, use https://github.com/MithunKumar09/SecureDocumentWorkspace/pull
+  /new/phase-0-2-implementation.
+
+✻ Crunched for 15s · done 2:51 PM
+
+> open the pull request done, its merged now, so analyze and verify final once  
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● PR #1 is merged (419a720), and the tree on origin/main is identical to the
+  branch I verified. Now a clean checkout of main from GitHub: install from the
+  lockfile, then the full gate.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● npm ci from the lockfile works on a clean clone: 0 vulnerabilities, 11 s, and
+  none of the earlier npm crash. Running the full gate in the clone:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The gate passes on a clean checkout: verify exit 0 with 273 tests, 219 in
+  test:auth, and the seed inserts 0 users on rerun. Last check, npm start from
+  the clone:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● All four logins failed with CSRF_REJECTED, and the "200" lines were stale
+  output, not real logins. My stop command also didn't kill the server, so I'm
+  checking what's listening on port 3001. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Port 3001 is held by a dev server I didn't start, which explains the CSRF
+  rejections and makes the smoke result invalid. I also found that my clone
+  server ran beside it on the same app database because the startup lock keys on
+  folder and database together, so I'm checking that before retrying on an
+  isolated port and database. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Your dev server is untouched; the clone server is stopped with zero
+  reservations recovered. I'm rerunning the clean-checkout smoke on port 3011
+  against a fresh, separate database. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● The clean-checkout smoke passed on a fresh seed, with the lock held, UI routes
+  returning 200, /.env returning 404, and all four logins working with the
+  right roles. I'm confirming the lock gap directly next, without a server or
+  database. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Confirmed: the same folder plus the same database is refused, but a different
+  folder with the same database gets the lock. Cleaning up the scratch database
+  I created and recording the results:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● The KNOWN_LIMITATIONS edit didn't apply: checking out main converted the files
+  to CRLF line endings, so my match failed. Retrying with an
+  endings-independent match:
+
+  Ran 1 shell command (ctrl+o to expand)
+● The merged main verifies cleanly from a fresh GitHub checkout, but the final
+  check found one real defect that I haven't fixed.
+
+  Verified on a clean checkout of main:
+  - PR #1 is merged as 419a720, with the same files as the branch I verified
+    earlier.
+  - A fresh install from the lockfile worked: 0 vulnerabilities, about 11 s, no
+    npm crash.
+  - npm run verify passed 273 tests and npm run test:auth passed 219.
+  - Rerunning the seed on the existing database inserted 0 users. A fresh
+    database got all 4.
+  - The built server became ready with its lock held, and the pages /, /share
+    and /documents loaded. /.env returned 404, and Alice, Bob, Charlie and David
+    each logged in with the right role. I used a throwaway database and port
+    3011, then dropped that database.
+
+  My first attempt at that last check was invalid. Your dev server (tsx watch,
+  started 14:53) was already on port 3001, so my requests reached it instead of
+  the clone. For about a minute my clone server also ran beside it against the
+  same app database. Its startup cleanup found nothing to change, so no data was
+  touched. I left your dev server running.
+
+  The defect: the startup lock that's supposed to stop a second server only
+  applies when both use the same storage folder and the same database. A second
+  server pointed at the same database with a different folder starts anyway, and
+  its startup cleanup could cancel the first server's uploads in progress. That
+  could leave a file on disk that nothing references. I confirmed it directly:
+  same folder and database is refused; different folder, same database gets the
+  lock. The fix is to lock the database and the storage folder separately. It's
+  about 10 lines plus a test.
+
+  Uncommitted on main:
+  - The verification log and KNOWN_LIMITATIONS.md now record this final check
+    and the defect.
+  - An untracked .vite/ folder appeared at 14:57, probably created by your dev
+    session. I didn't touch it; it should go in .gitignore.
+
+  Still not done: the AI history export (needs your review), a screen recording,
+  and the Docker bonus.
+
+  Should I fix the lock (lock the database and storage folder separately, with a
+  test), add .vite/ to .gitignore, and commit that together with the two doc
+  updates on a new branch for another PR?
+
+✻ Brewed for 4m 28s · done 2:57 PM
+
+> yes, fix it and commit on a new branch - also commit new file i created..     
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● You created AI_CONVERSATIONS.txt. Since it's AI history, I'll scan it for
+  secrets and personal data before committing it.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● AI_CONVERSATIONS.txt is empty (0 bytes, saved at 14:59), so I'm committing it
+  as asked and will flag that in the summary. Next I'm creating the branch and
+  fixing the lock. · summary
+
+  Read 1 file, ran 1 shell command (ctrl+o to expand)
+
+● Write(server\src\lifecycle.ts)
+  ⎿  Added 51 lines, removed 24 lines
+       4  import path from 'node:path';
+       5 
+       6  /**
+       7 - * Exclusive OS-backed process ownership for one storage root +
+         - database (plan §9.4).                                         
+       8 - * The lock is a listening local socket (a named pipe on Window
+         -s): the kernel refuses a                                       
+       9 - * second listener and releases it when the process dies, so no
+         - stale lockfile, PID or                                        
+      10 - * timestamp is ever trusted. Acquire before recovery, workers 
+         -or listening; release last.                                    
+       7 + * Exclusive OS-backed process ownership (plan §9.4). Each lock
+         + is a listening local socket                                   
+       8 + * (a named pipe on Windows): the kernel refuses a second liste
+         +ner and releases it when the                                   
+       9 + * process dies, so no stale lockfile, PID or timestamp is ever
+         + trusted.                                                      
+      10 + *                                                             
+      11 + * Two locks are held: one for the database and one for the sto
+         +rage root. A process sharing                                   
+      12 + * either one with a live owner is refused, so a different UPLO
+         +AD_ROOT on the same database                                   
+      13 + * (or the same root on another database) can never run recover
+         +y against live writers.                                        
+      14 + * Acquire before recovery, workers or listening; release last.
+      15   */
+      16  export interface ProcessOwnership {
+      17    readonly held: boolean;
+      18    release(): Promise<void>;
+      19  }
+      20 
+      17 -export function ownershipAddress(storageRoot: string, databaseN
+         -ame: string): string {                                         
+      18 -  const id = createHash('sha256').update(`${path.resolve(storag
+         -eRoot).toLowerCase()}|${databaseName}`).digest('hex').slice(0, 
+         -32);                                                           
+      21 +export type OwnershipScope = 'database' | 'storage';           
+      22 +                                                               
+      23 +export function ownershipAddress(scope: OwnershipScope, value: 
+         +string): string {                                              
+      24 +  const key = scope === 'storage' ? path.resolve(value).toLower
+         +Case() : value;                                                
+      25 +  const id = createHash('sha256').update(`${scope}|${key}`).dig
+         +est('hex').slice(0, 32);                                       
+      26    if (process.platform === 'win32') return `\\\\.\\pipe\\sdw-ow
+          ner-${id}`;
+      27    if (process.platform === 'linux') return `\0sdw-owner-${id}`;
+           // abstract namespace: no file to go stale
+      28    return path.join(os.tmpdir(), `sdw-owner-${id}.sock`);
+      29  }
+      30 
+      24 -export class OwnershipError extends Error {}                   
+      31 +export class OwnershipError extends Error {                    
+      32 +  override name = 'OwnershipError';                            
+      33 +}                                                              
+      34 
+      26 -export async function acquireOwnership(storageRoot: string, dat
+         -abaseName: string): Promise<ProcessOwnership> {                
+      27 -  const address = ownershipAddress(storageRoot, databaseName); 
+      35 +async function listenExclusive(address: string): Promise<net.Se
+         +rver> {                                                        
+      36    const server = net.createServer((socket) => socket.destroy())
+          ;
+      29 -  try {                                                        
+      30 -    await new Promise<void>((resolve, reject) => {             
+      31 -      server.once('error', reject);                            
+      32 -      server.listen({ path: address, exclusive: true }, () => {
+      33 -        server.off('error', reject);                           
+      34 -        resolve();                                             
+      35 -      });                                                      
+      37 +  await new Promise<void>((resolve, reject) => {               
+      38 +    server.once('error', reject);                              
+      39 +    server.listen({ path: address, exclusive: true }, () => {  
+      40 +      server.off('error', reject);                             
+      41 +      resolve();                                               
+      42      });
+      37 -  } catch (error) {                                            
+      38 -    throw new OwnershipError(`Another process already owns this
+         - storage and database (${(error as NodeJS.ErrnoException).code 
+         -?? 'unknown'}).`);                                             
+      39 -  }                                                            
+      43 +  });                                                          
+      44    server.unref();
+      41 -  let held = true;                                             
+      45 +  return server;                                               
+      46 +}                                                              
+      47 +                                                               
+      48 +function closeServer(server: net.Server): Promise<void> {      
+      49 +  return new Promise((resolve) => server.close(() => resolve())
+         +);                                                             
+      50 +}                                                              
+      51 +                                                               
+      52 +export async function acquireOwnership(storageRoot: string, dat
+         +abaseName: string): Promise<ProcessOwnership> {                
+      53 +  const held: net.Server[] = [];                               
+      54 +  const scopes: [OwnershipScope, string][] = [                 
+      55 +    ['database', databaseName],                                
+      56 +    ['storage', storageRoot],                                  
+      57 +  ];                                                           
+      58 +  for (const [scope, value] of scopes) {                       
+      59 +    try {                                                      
+      60 +      held.push(await listenExclusive(ownershipAddress(scope, v
+         +alue)));                                                       
+      61 +    } catch (error) {                                          
+      62 +      // Never keep a partial claim: release what was acquired 
+         +before failing.                                                
+      63 +      await Promise.all(held.map(closeServer));                
+      64 +      const code = (error as NodeJS.ErrnoException).code ?? 'un
+         +known';                                                        
+      65 +      throw new OwnershipError(`Another process already owns th
+         +is ${scope === 'database' ? 'database' : 'storage root'} (${cod
+         +e}).`);                                                        
+      66 +    }                                                          
+      67 +  }                                                            
+      68 +  let active = true;                                           
+      69    return {
+      70      get held() {
+      44 -      return held;                                             
+      71 +      return active;                                           
+      72      },
+      73      async release() {
+      47 -      if (!held) return;                                       
+      48 -      held = false;                                            
+      49 -      await new Promise<void>((resolve) => server.close(() => r
+         -esolve()));                                                    
+      74 +      if (!active) return;                                     
+      75 +      active = false;                                          
+      76 +      await Promise.all(held.map(closeServer));                
+      77      },
+      78    };
+      79  }
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(tests\lifecycle.test.ts)
+  ⎿  Added 14 lines
+      301      await again.release();
+      302    });
+      303 
+      304 +  it('refuses a second owner sharing only the database or only
+          + the storage root, without leaving a partial claim', async () 
+          +=> {                                                          
+      305 +    const otherRoot = `${ctx.uploadRoot}-other`;              
+      306 +    const first = await acquireOwnership(ctx.uploadRoot, 'sdw_
+          +scope_test');                                                 
+      307 +    await expect(acquireOwnership(otherRoot, 'sdw_scope_test')
+          +).rejects.toThrow(/owns this database/);                      
+      308 +    await expect(acquireOwnership(ctx.uploadRoot, 'sdw_scope_o
+          +ther_db')).rejects.toThrow(/owns this storage root/);         
+      309 +    // The refused attempt above must have released its databa
+          +se lock: that database is free.                               
+      310 +    const unrelated = await acquireOwnership(otherRoot, 'sdw_s
+          +cope_other_db');                                              
+      311 +    await unrelated.release();                                
+      312 +    await first.release();                                    
+      313 +    expect(first.held).toBe(false);                           
+      314 +    const afterRelease = await acquireOwnership(otherRoot, 'sd
+          +w_scope_test');                                               
+      315 +    await afterRelease.release();                             
+      316 +  });                                                         
+      317 +                                                              
+      318    it('startup recovery cancels abandoned reservations and clai
+           mants and removes their bytes', async () => {
+      319      const doc = await createDoc(bob);
+      320      const keyA = randomUUID();
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 18/18 lifecycle tests pass, including the new scope test. Now confirming the
+  new test actually catches the bug: I'll temporarily drop the database lock,
+  expect a failure, then restore the file.
+
+  Ran 1 shell command · 1 failed (ctrl+o to expand)
+
+● The mutation was caught as intended ("promise resolved instead of rejecting"),
+  and the file is restored byte-identical. Running the full gate:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● 274 tests pass (220 in test:auth). Last check is with two real server
+  processes: same demo database, different storage folders.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● A second server pointed at the same database with a different storage folder
+  is now refused before recovery, and the empty test folder has been cleaned up.
+  I'm updating the docs next. · summary
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Two replacements missed: in PowerShell single-quoted strings a doubled
+  backtick stays literal, so they never matched. Fixing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Docs are consistent. Committing on fix/ownership-lock-scope, including your
+  AI_CONVERSATIONS.txt:
+
+  Made 1 scratchpad edit +19, ran 1 shell command (ctrl+o to expand)
+
+● The lock is fixed and committed as 5d3f68b on the new branch
+  fix/ownership-lock-scope, based on main. It isn't pushed yet.
+
+  - Fix: the server now takes two separate startup locks, one for the database
+    and one for the storage folder. A second server sharing either one is
+    refused before it touches anything. If the second lock fails, the first is
+    released.
+  - Checks:
+    - A new test covers a second server sharing only the database or only the
+      storage folder. Temporarily removing the database lock made it fail, so it
+      catches the bug.
+    - npm run verify passed 274 tests and npm run test:auth passed 220.
+    - I also started two real servers on the same demo database with different
+      storage folders. The second exited with "Another process already owns this
+      database" and never ran its startup cleanup.
+  - Also in the commit:
+    - .vite/ is added to .gitignore.
+    - The verification log, decisions, architecture, known limitations and
+      README are updated for the fix.
+    - Your AI_CONVERSATIONS.txt is included.
+
+  AI_CONVERSATIONS.txt is empty (0 bytes) in this commit. If you meant to paste
+  the conversation history into it, save it and I can commit the content, after
+  checking it for your email address and anything else sensitive.
+
+  Changing server/src/lifecycle.ts probably made your running tsx watch dev
+  server restart; it would now hold both locks.
+
+  Push fix/ownership-lock-scope to GitHub so you can open a pull request?
+
+✻ Churned for 3m 33s · done 3:03 PM
+
+> /export                                                                       
+  ⎿  Conversation copied to clipboard
+
+> copy again please                                                             
+
+● I can't run /export for you; only you can type it. You have two options:
+
+  - Clipboard again: type /export.
+  - Straight into your file: type /export AI_CONVERSATIONS.txt. This saves the
+    conversation to the file instead of the clipboard, so nothing has to be
+    pasted by hand.
+
+  Once the file has content, tell me and I'll check it for your email address
+  and other sensitive data, then commit it on fix/ownership-lock-scope.
+
+✻ Baked for 6s · done 3:05 PM
