@@ -301,6 +301,20 @@ describe('exclusive ownership and recovery', () => {
     await again.release();
   });
 
+  it('refuses a second owner sharing only the database or only the storage root, without leaving a partial claim', async () => {
+    const otherRoot = `${ctx.uploadRoot}-other`;
+    const first = await acquireOwnership(ctx.uploadRoot, 'sdw_scope_test');
+    await expect(acquireOwnership(otherRoot, 'sdw_scope_test')).rejects.toThrow(/owns this database/);
+    await expect(acquireOwnership(ctx.uploadRoot, 'sdw_scope_other_db')).rejects.toThrow(/owns this storage root/);
+    // The refused attempt above must have released its database lock: that database is free.
+    const unrelated = await acquireOwnership(otherRoot, 'sdw_scope_other_db');
+    await unrelated.release();
+    await first.release();
+    expect(first.held).toBe(false);
+    const afterRelease = await acquireOwnership(otherRoot, 'sdw_scope_test');
+    await afterRelease.release();
+  });
+
   it('startup recovery cancels abandoned reservations and claimants and removes their bytes', async () => {
     const doc = await createDoc(bob);
     const keyA = randomUUID();

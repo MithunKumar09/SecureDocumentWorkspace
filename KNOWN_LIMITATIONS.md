@@ -5,6 +5,7 @@ manual evidence recorded in `evidence/verification/VERIFICATION_LOG.md`.
 
 ## Not done or not verified
 
+- Exclusive ownership is host-local (OS sockets). It refuses a second process on the same host that shares either the database or the storage root, but not processes on other hosts pointed at the same database (see the single-process assumption).
 - **Complete AI history export**: not produced. The local session transcripts exist but contain the author's email in session context and need the author's review and redaction. Earlier planning conversations are not in this project's transcript directory.
 - **Demo**: screenshots only (`evidence/demo`), no screen recording.
 - **Not exercised in a browser**: expiry occurring *during* content retrieval; browsers other than Chrome 158.

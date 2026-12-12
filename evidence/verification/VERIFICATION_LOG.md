@@ -156,3 +156,29 @@ Not covered: expiry occurring *during* content retrieval, a screen recording, ot
 | Secret patterns | `Select-String` over 56 tracked/untracked non-PNG files for personal email domains, `mongodb+srv`, private-key headers, API-key patterns, share URLs with tokens | 0 hits | PASS |
 | Screenshots | visual review | demo users and data only. `08-bob-link-created.png` shows a 1-minute demo link token that expired at ~14:48:50; `10`/`11` show no URL | PASS (accepted) |
 | AI history export | transcripts located (2 session JSONL files, ~3.2 MB each, under the local Claude Code project directory) | **not exported**: raw transcripts contain the user's email in session context and need user review/redaction; earlier planning conversations are outside this directory | NOT DONE (user action) |
+## Final verification after merge (2026-12-12 14:53–14:58 +05:30)
+
+PR #1 merged as `419a720` on `main`; `git diff phase-0-2-implementation origin/main` is empty (identical tree).
+
+| Check | Procedure | Observed | Status |
+|---|---|---|---|
+| Clean checkout | `git clone --branch main` from GitHub into a temp dir, `Copy-Item .env.example .env`, `npm.cmd ci` (npm 10.9.3, Node 22.19.0) | 0 vulnerabilities, 11 s, no arborist crash with the lockfile | PASS |
+| Integrated gate on clean checkout | `npm.cmd run verify` | exit 0; build OK; 8 files, **273 passed** | PASS |
+| Authorization command on clean checkout | `npm.cmd run test:auth` | 5 files, **219 passed** | PASS |
+| Seed idempotency | `npm.cmd run db:seed` against the existing app DB | `usersInserted: 0` | PASS |
+| Smoke attempt 1 (port 3001) | `npm start` from the clone | **Invalid**: port 3001 was already held by a `tsx watch server/src/server.ts` dev server started at 14:53:31 from the original repo (not started by the agent, left running). Requests reached it (`CSRF_REJECTED`, its APP_ORIGIN is localhost:5173). The clone server ran briefly beside it on the same app DB; its recovery reported 0 reservations, so nothing was changed. | INVALID |
+| Smoke attempt 2 (isolated) | clone, `PORT=3011`, fresh DB `secure_document_workspace_cleancheck`: seed, start, readiness, UI routes, `/.env`, four logins; listener PID confirmed as the clone server | seed 4 users; ready with `ownershipHeld:true`; `/`, `/share`, `/documents` 200; `/.env` 404; alice admin, bob/charlie editor, david viewer; stopped; scratch DB dropped afterwards | PASS |
+| Ownership lock scope | `acquireOwnership` with same root + same DB, then different root + same DB | same/same **refused**; different root/same DB **ACQUIRED** | FINDING |
+
+**Finding (open):** the exclusive ownership lock is keyed on the storage-root **and** database pair, so a second process configured with a different `UPLOAD_ROOT` but the same database is not excluded. Its startup recovery would cancel the first process's live reservations and clear their writer IDs, which could orphan a file that a live writer is still creating. This contradicts the invariant "never discard metadata while a writer can still create bytes". Proposed fix: acquire two locks, one per database and one per storage root. Not fixed yet.
+## Fix: ownership lock scope (2026-12-12 15:00–15:03 +05:30, branch `fix/ownership-lock-scope`)
+
+`server/src/lifecycle.ts` now holds two OS locks, one for the database and one for the storage root. A refused attempt releases any lock it already took.
+
+| Check | Procedure | Observed | Status |
+|---|---|---|---|
+| New test | `npx.cmd vitest run tests/lifecycle.test.ts` | 18 passed; new case: a second owner is refused when it shares only the database or only the storage root, and a refused attempt leaves no partial claim | PASS |
+| Mutation | removed the database lock, ran the new case | **failed as intended** ("promise resolved … instead of rejecting"); source restored byte-identical (hash equal) | PASS (test discriminates) |
+| Integrated gate | `npm.cmd run verify` | exit 0; 8 files, **274 passed** | PASS |
+| Authorization command | `npm.cmd run test:auth` | 5 files, **220 passed** | PASS |
+| Two real processes | compiled server on port 3012 with `var/demo-private`, then a second on port 3013 with `var/demo-private-2`, both on `secure_document_workspace_demo` | first ready (`ownershipHeld:true`); second exited with `OwnershipError: Another process already owns this database (EADDRINUSE)` and did **not** run recovery; both stopped; the empty test directory was removed | PASS |
